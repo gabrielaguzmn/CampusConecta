@@ -589,6 +589,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/eventos/{id}/video/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description MVP3 · video del evento: estado de la clasificación del tipo de actividad. El frontend lo consulta cada
+         *     pocos segundos mientras el estado es `pendiente` o `procesando`. Misma visibilidad que el detalle del
+         *     evento (para el creador, también sus eventos ocultos); 404 si no es visible o no tiene video.
+         */
+        get: operations["eventos_video_retrieve"];
+        /**
+         * @description MVP3 · video corto opcional del evento: MP4 o WebM, 50 MB y 60 segundos como máximo. Solo el creador.
+         *     Guarda el archivo y responde de inmediato con el video en estado `pendiente`; la clasificación del tipo
+         *     de actividad corre en segundo plano y no bloquea la publicación. Si ya había un video, lo reemplaza y
+         *     reinicia la clasificación. Si el archivo no cumple los límites responde 400 con { "video": ["mensaje"] }.
+         */
+        put: operations["eventos_video_update"];
+        post?: never;
+        /** @description MVP3: quitar el video del evento. Solo el creador. */
+        delete: operations["eventos_video_destroy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fechas/{id}/": {
         parameters: {
             query?: never;
@@ -781,6 +809,14 @@ export interface components {
          * @enum {string}
          */
         EstadoFechaEnum: "proxima" | "en_vivo" | "finalizada" | "cancelada";
+        /**
+         * @description * `pendiente` - Pendiente
+         *     * `procesando` - Procesando
+         *     * `listo` - Listo
+         *     * `error` - Error
+         * @enum {string}
+         */
+        EstadoVideoEnum: "pendiente" | "procesando" | "listo" | "error";
         /** @description Representación para el creador ("Mis eventos" y respuestas de sus acciones). */
         Evento: {
             readonly id: number;
@@ -793,6 +829,7 @@ export interface components {
             cupo?: number | null;
             /** Format: uri */
             imagen?: string | null;
+            readonly video: components["schemas"]["VideoEvento"] | null;
             enlace_externo?: string;
             contacto?: string;
             oculto?: boolean;
@@ -839,6 +876,7 @@ export interface components {
             cupo?: number | null;
             /** Format: uri */
             imagen?: string | null;
+            readonly video: components["schemas"]["VideoEvento"] | null;
             enlace_externo?: string;
             contacto?: string;
             fechas: components["schemas"]["FechaPublica"][];
@@ -1054,6 +1092,20 @@ export interface components {
             nombre: string;
             /** Format: email */
             email: string;
+        };
+        /** @description MVP3: video del evento y resultado de la clasificación del tipo de actividad. */
+        VideoEvento: {
+            /** Format: uri */
+            readonly url: string;
+            readonly estado: components["schemas"]["EstadoVideoEnum"];
+            /** @description Nombre legible del tipo de actividad (p. ej. «Taller»). Es null mientras el estado no sea `listo` y también si la clasificación no fue concluyente. */
+            readonly tipo_actividad: string | null;
+            /** Format: double */
+            readonly confianza: number | null;
+        };
+        VideoRequest: {
+            /** Format: binary */
+            video: string;
         };
         VozHabladaNoDisponible: {
             detail: string;
@@ -1984,6 +2036,72 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ConfirmacionReporte"];
                 };
+            };
+        };
+    };
+    eventos_video_retrieve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoEvento"];
+                };
+            };
+        };
+    };
+    eventos_video_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["VideoRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Evento"];
+                };
+            };
+        };
+    };
+    eventos_video_destroy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No response body */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

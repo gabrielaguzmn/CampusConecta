@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Controller, useFieldArray, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -8,6 +8,8 @@ import { api, todosLosMensajes } from '../../api/client'
 import { AsistenteVoz, type CampoVoz } from '../../components/AsistenteVoz'
 import { useCategorias, useUbicaciones } from '../../api/queries'
 import type { components } from '../../api/schema'
+import { subirVideo, useVideoEvento, validarVideo } from '../../api/video'
+import { EstadoVideo } from '../../components/VideoEvento'
 import { AccionModal } from '../../components/AccionModal'
 import { CampoSeleccion } from '../../components/CampoSeleccion'
 import { CampoTexto } from '../../components/CampoTexto'
@@ -76,6 +78,15 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
   const ubicaciones = useUbicaciones()
   const [imagen, setImagen] = useState<File>()
   const [errorImagen, setErrorImagen] = useState<string>()
+  // MVP3 · video corto opcional: se valida al elegirlo y se sube después de guardar el evento, con su progreso.
+  const [video, setVideo] = useState<File>()
+  const [errorVideo, setErrorVideo] = useState<string>()
+  const [validandoVideo, setValidandoVideo] = useState(false)
+  const [progresoVideo, setProgresoVideo] = useState<number>()
+  const eleccionVideo = useRef(0)
+  const videoActual = useVideoEvento(evento?.id, evento?.video)
+  // Si el evento se creó pero falló la subida de la imagen o del video, reintentar no debe crearlo otra vez.
+  const [idCreado, setIdCreado] = useState<number>()
   const [errores, setErrores] = useState<string[]>([])
   const [camposVoz, setCamposVoz] = useState<string[]>([])
   const { register, control, watch, setValue, handleSubmit, formState } = useForm<Datos>({
@@ -134,6 +145,29 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     return error ? todosLosMensajes(error) : []
   }
 
+  async function elegirVideo(archivo?: File) {
+    const eleccion = ++eleccionVideo.current
+    setErrorVideo(undefined)
+    setVideo(undefined)
+    setValidandoVideo(false)
+    if (!archivo) return
+    setValidandoVideo(true)
+    const error = await validarVideo(archivo)
+    // Si mientras tanto se eligió otro archivo, este resultado ya no aplica.
+    if (eleccion !== eleccionVideo.current) return
+    setValidandoVideo(false)
+    if (error) setErrorVideo(error)
+    else setVideo(archivo)
+  }
+
+  async function subirVideoElegido(id: number) {
+    if (!video) return []
+    setProgresoVideo(0)
+    const mensajes = await subirVideo(id, video, setProgresoVideo)
+    setProgresoVideo(undefined)
+    return mensajes
+  }
+
   async function enviar(datos: Datos) {
     setErrores([])
     const comunes = {
@@ -147,15 +181,16 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
       contacto: datos.contacto,
       enlace_externo: datos.enlace_externo,
     }
-    let id = evento?.id
+    let id = evento?.id ?? idCreado
     let mensajes: string[] = []
-    if (!evento) {
+    if (!evento && !idCreado) {
       const { data, error } = await api.POST('/api/eventos/', {
         body: { ...comunes, fechas: datos.fechas.map((f) => ({ inicio: localAIso(f.inicio), fin: localAIso(f.fin) })) },
       })
       id = data?.id
+      setIdCreado(id)
       mensajes = todosLosMensajes(error)
-    } else {
+    } else if (evento) {
       const { error } = await api.PATCH('/api/eventos/{id}/', { params: { path: { id: evento.id } }, body: comunes })
       mensajes = todosLosMensajes(error)
       // PUBLICATION-3 · criterio 2: solo se envían las fechas que cambiaron; las demás no se tocan.
@@ -171,9 +206,14 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
       }
     }
     if (id && !mensajes.length) mensajes = await subirImagen(id)
+    if (id && !mensajes.length) mensajes = await subirVideoElegido(id)
     if (id) {
       // RNF-005: los cambios se ven en la siguiente consulta de Mis Eventos, el feed y el mapa.
+      cliente.removeQueries({ queryKey: ['video', id] })
       await Promise.all(['mis-eventos', 'eventos', 'mapa', 'evento'].map((clave) => cliente.invalidateQueries({ queryKey: [clave] })))
+    }
+    if (mensajes.length && !evento && id) {
+      mensajes = ['El evento ya se publicó, pero falta un archivo. Corrígelo y vuelve a intentarlo, o cierra y agrégalo luego desde «Editar».', ...mensajes]
     }
     if (mensajes.length) setErrores(mensajes)
     else onCerrar()
@@ -274,6 +314,38 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
             onChange={(e) => elegirImagen(e.target.files?.[0])}
             className="[&_input]:py-3 [&_input]:file:mr-3 [&_input]:file:font-semibold [&_input]:file:text-primario"
           />
+          <div className="flex flex-col gap-2">
+            <CampoTexto
+              etiqueta={editando && videoActual ? 'Cambiar video (opcional)' : 'Video corto (opcional)'}
+              type="file"
+              accept="video/mp4,video/webm"
+              error={errorVideo}
+              onChange={(e) => elegirVideo(e.target.files?.[0])}
+              disabled={progresoVideo !== undefined}
+              className="[&_input]:py-3 [&_input]:file:mr-3 [&_input]:file:font-semibold [&_input]:file:text-primario"
+            />
+            {!errorVideo && (
+              <p className="text-[13px] text-texto-secundario">
+                {validandoVideo ? 'Revisando el video…' : 'MP4 o WebM, hasta 60 segundos y 50 MB. Identificaremos el tipo de actividad.'}
+              </p>
+            )}
+            {editando && videoActual && !video && <EstadoVideo video={videoActual} mostrarFallo />}
+            {progresoVideo !== undefined && (
+              <div className="flex flex-col gap-1">
+                <div
+                  role="progressbar"
+                  aria-label="Subiendo video"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progresoVideo}
+                  className="h-2 overflow-hidden rounded-pildora bg-fondo"
+                >
+                  <div className="h-full bg-accion transition-[width]" style={{ width: `${progresoVideo}%` }} />
+                </div>
+                <p className="text-[13px] text-texto-secundario">Subiendo video… {progresoVideo} %</p>
+              </div>
+            )}
+          </div>
         </div>
 
         {errores.length > 0 && (
@@ -290,7 +362,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
           <AccionModal
             type="submit"
             variante="principal"
-            disabled={!formState.isValid || Boolean(errorImagen) || formState.isSubmitting}
+            disabled={!formState.isValid || Boolean(errorImagen) || Boolean(errorVideo) || validandoVideo || formState.isSubmitting}
             icono={<CalendarPlus size={20} className="hidden md:block" />}
             className="h-11 gap-0 md:h-13 md:gap-4"
           >

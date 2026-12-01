@@ -986,6 +986,76 @@ paths:
               schema:
                 $ref: '#/components/schemas/ConfirmacionReporte'
           description: ''
+  /api/eventos/{id}/video/:
+    get:
+      operationId: eventos_video_retrieve
+      description: |-
+        MVP3 · video del evento: estado de la clasificación del tipo de actividad. El frontend lo consulta cada
+        pocos segundos mientras el estado es `pendiente` o `procesando`. Misma visibilidad que el detalle del
+        evento (para el creador, también sus eventos ocultos); 404 si no es visible o no tiene video.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - eventos
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VideoEvento'
+          description: ''
+    put:
+      operationId: eventos_video_update
+      description: |-
+        MVP3 · video corto opcional del evento: MP4 o WebM, 50 MB y 60 segundos como máximo. Solo el creador.
+        Guarda el archivo y responde de inmediato con el video en estado `pendiente`; la clasificación del tipo
+        de actividad corre en segundo plano y no bloquea la publicación. Si ya había un video, lo reemplaza y
+        reinicia la clasificación. Si el archivo no cumple los límites responde 400 con { "video": ["mensaje"] }.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - eventos
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/VideoRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evento'
+          description: ''
+    delete:
+      operationId: eventos_video_destroy
+      description: 'MVP3: quitar el video del evento. Solo el creador.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - eventos
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
   /api/fechas/{id}/:
     patch:
       operationId: fechas_partial_update
@@ -1310,6 +1380,18 @@ components:
         * `en_vivo` - En vivo
         * `finalizada` - Finalizada
         * `cancelada` - Cancelada
+    EstadoVideoEnum:
+      enum:
+      - pendiente
+      - procesando
+      - listo
+      - error
+      type: string
+      description: |-
+        * `pendiente` - Pendiente
+        * `procesando` - Procesando
+        * `listo` - Listo
+        * `error` - Error
     Evento:
       type: object
       description: Representación para el creador ("Mis eventos" y respuestas de sus
@@ -1340,6 +1422,11 @@ components:
           format: uri
           nullable: true
           pattern: (?:jpg|jpeg|png)$
+        video:
+          allOf:
+          - $ref: '#/components/schemas/VideoEvento'
+          nullable: true
+          readOnly: true
         enlace_externo:
           oneOf:
           - type: string
@@ -1372,6 +1459,7 @@ components:
       - nombre
       - responsable
       - ubicacion
+      - video
     EventoBreve:
       type: object
       properties:
@@ -1485,6 +1573,11 @@ components:
           format: uri
           nullable: true
           pattern: (?:jpg|jpeg|png)$
+        video:
+          allOf:
+          - $ref: '#/components/schemas/VideoEvento'
+          nullable: true
+          readOnly: true
         enlace_externo:
           oneOf:
           - type: string
@@ -1506,6 +1599,7 @@ components:
       - nombre
       - responsable
       - ubicacion
+      - video
     ExtensionRequest:
       type: object
       description: 'PUBLICATION-7, G-05: nuevo fin posterior al actual y sin solapar
@@ -2025,6 +2119,46 @@ components:
       - email
       - id
       - nombre
+    VideoEvento:
+      type: object
+      description: 'MVP3: video del evento y resultado de la clasificación del tipo
+        de actividad.'
+      properties:
+        url:
+          type: string
+          format: uri
+          readOnly: true
+        estado:
+          allOf:
+          - $ref: '#/components/schemas/EstadoVideoEnum'
+          readOnly: true
+        tipo_actividad:
+          type: string
+          nullable: true
+          readOnly: true
+          description: Nombre legible del tipo de actividad (p. ej. «Taller»). Es
+            null mientras el estado no sea `listo` y también si la clasificación
+            no fue concluyente.
+        confianza:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+          nullable: true
+          readOnly: true
+      required:
+      - confianza
+      - estado
+      - tipo_actividad
+      - url
+    VideoRequest:
+      type: object
+      properties:
+        video:
+          type: string
+          format: binary
+      required:
+      - video
     VozHabladaNoDisponible:
       type: object
       properties:

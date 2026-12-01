@@ -13,7 +13,7 @@ function conToken(peticion: Request): Request {
 let renovando: Promise<boolean> | null = null
 
 // POST /api/auth/token/refresh/: recibe `refresh` y devuelve `access` (TokenRefresh).
-function renovar(): Promise<boolean> {
+export function renovar(): Promise<boolean> {
   const refresh = tokens.refresh()
   if (!refresh) return Promise.resolve(false)
   renovando ??= fetch(`${baseUrl}/api/auth/token/refresh/`, {

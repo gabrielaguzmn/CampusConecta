@@ -2,7 +2,9 @@ import { useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ArrowLeft, DoorOpen, ExternalLink, Flag, MapPin, Maximize2, MessageCircle, User, Users } from 'lucide-react'
 import { useEvento } from '../../api/queries'
+import { useVideoEvento } from '../../api/video'
 import { EstadoBadge } from '../../components/EstadoBadge'
+import { EstadoVideo, ReproductorVideo } from '../../components/VideoEvento'
 import { Modal } from '../../components/Modal'
 import { Sesiones } from '../../components/Sesiones'
 import { ReportarEvento } from './ReportarEvento'
@@ -29,6 +31,7 @@ export function EventoPage() {
   const [imagenCompleta, setImagenCompleta] = useState(false)
   const [imagenFallo, setImagenFallo] = useState(false)
   const evento = consulta.data
+  const video = useVideoEvento(evento?.id, evento?.video)
   const unaFecha = evento?.fechas.length === 1 ? evento.fechas[0] : undefined
 
   return (
@@ -98,6 +101,13 @@ export function EventoPage() {
                 {unaFecha && unaFecha.estado !== 'finalizada' && <EstadoBadge estado={unaFecha.estado} />}
               </div>
               <p className="text-base leading-[1.6] whitespace-pre-line text-texto-secundario">{evento.descripcion}</p>
+              {/* MVP3: video corto del evento y el tipo de actividad que identificó el backend. */}
+              {video && (
+                <section aria-label="Video del evento" className="flex flex-col gap-3">
+                  <ReproductorVideo video={video} titulo={evento.nombre} />
+                  <EstadoVideo video={video} />
+                </section>
+              )}
             </div>
           </article>
 

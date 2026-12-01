@@ -17,6 +17,7 @@ export function evento(cambios: Partial<Evento> = {}): Evento {
     responsable: 'Responsable de prueba',
     ubicacion: { id: 1, nombre: 'Ubicación de prueba' },
     imagen: 'https://example.test/imagen.jpg',
+    video: null,
     fechas: [fecha(1, 'proxima', '2026-10-20T16:00:00Z', '2026-10-20T21:00:00Z')],
     ...cambios,
   }
