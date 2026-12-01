@@ -3,13 +3,13 @@ import { Controller, useFieldArray, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useQueryClient } from '@tanstack/react-query'
-import { CalendarPlus, CalendarX, X } from 'lucide-react'
+import { CalendarPlus, CalendarX, Trash2, X } from 'lucide-react'
 import { api, todosLosMensajes } from '../../api/client'
 import { AsistenteVoz, type CampoVoz } from '../../components/AsistenteVoz'
 import { useCategorias, useUbicaciones } from '../../api/queries'
 import type { components } from '../../api/schema'
 import { subirVideo, useVideoEvento, validarVideo } from '../../api/video'
-import { EstadoVideo } from '../../components/VideoEvento'
+import { SugerenciaVideo } from '../../components/VideoEvento'
 import { AccionModal } from '../../components/AccionModal'
 import { CampoSeleccion } from '../../components/CampoSeleccion'
 import { CampoTexto } from '../../components/CampoTexto'
@@ -78,8 +78,10 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
   const ubicaciones = useUbicaciones()
   const [imagen, setImagen] = useState<File>()
   const [errorImagen, setErrorImagen] = useState<string>()
-  // MVP3 · video corto opcional: se valida al elegirlo y se sube después de guardar el evento, con su progreso.
+  // MEDIA-1 · video corto opcional: se valida al elegirlo y se sube después de guardar el evento, con su progreso.
+  // Al editar también se puede quitar (CA-3); se quita al guardar, como los demás cambios.
   const [video, setVideo] = useState<File>()
+  const [quitarVideo, setQuitarVideo] = useState(false)
   const [errorVideo, setErrorVideo] = useState<string>()
   const [validandoVideo, setValidandoVideo] = useState(false)
   const [progresoVideo, setProgresoVideo] = useState<number>()
@@ -157,10 +159,17 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     if (eleccion !== eleccionVideo.current) return
     setValidandoVideo(false)
     if (error) setErrorVideo(error)
-    else setVideo(archivo)
+    else {
+      setVideo(archivo)
+      setQuitarVideo(false)
+    }
   }
 
-  async function subirVideoElegido(id: number) {
+  async function guardarVideo(id: number) {
+    if (!video && quitarVideo) {
+      const { error } = await api.DELETE('/api/eventos/{id}/video/', { params: { path: { id } } })
+      return error ? todosLosMensajes(error) : []
+    }
     if (!video) return []
     setProgresoVideo(0)
     const mensajes = await subirVideo(id, video, setProgresoVideo)
@@ -206,7 +215,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
       }
     }
     if (id && !mensajes.length) mensajes = await subirImagen(id)
-    if (id && !mensajes.length) mensajes = await subirVideoElegido(id)
+    if (id && !mensajes.length) mensajes = await guardarVideo(id)
     if (id) {
       // RNF-005: los cambios se ven en la siguiente consulta de Mis Eventos, el feed y el mapa.
       cliente.removeQueries({ queryKey: ['video', id] })
@@ -252,6 +261,15 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
               </option>
             ))}
           </CampoSeleccion>
+          {/* MEDIA-2: sugerencia de categoría a partir del video ya guardado; se acepta o se ignora (CA-3). */}
+          {editando && videoActual && !video && !quitarVideo && (
+            <SugerenciaVideo
+              video={videoActual}
+              categoriasActivas={categorias.data ?? []}
+              categoriaElegida={watch('categoria')}
+              onUsar={(id) => setValue('categoria', String(id), { shouldValidate: true, shouldDirty: true })}
+            />
+          )}
           {/* RF-009: ubicación del catálogo, elegida en el select o tocando el mapa. El campo del formulario es texto
               (como el select original), por eso el id se guarda con String(). */}
           <Controller
@@ -326,10 +344,28 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
             />
             {!errorVideo && (
               <p className="text-[13px] text-texto-secundario">
-                {validandoVideo ? 'Revisando el video…' : 'MP4 o WebM, hasta 60 segundos y 50 MB. Identificaremos el tipo de actividad.'}
+                {validandoVideo
+                  ? 'Revisando el video…'
+                  : 'MP4 o WebM, hasta 60 segundos y 50 MB. Lo analizaremos para sugerirte una categoría; podrás verla al editar el evento.'}
               </p>
             )}
-            {editando && videoActual && !video && <EstadoVideo video={videoActual} mostrarFallo />}
+            {editando && videoActual && !video && (
+              <div className="flex items-center gap-3 text-[13px] text-texto-secundario">
+                {quitarVideo ? (
+                  <>
+                    <span>El video se quitará al guardar.</span>
+                    <button type="button" onClick={() => setQuitarVideo(false)} className="font-semibold text-primario">
+                      Deshacer
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" onClick={() => setQuitarVideo(true)} className="flex items-center gap-1 font-semibold text-primario">
+                    <Trash2 size={14} aria-hidden />
+                    Quitar video
+                  </button>
+                )}
+              </div>
+            )}
             {progresoVideo !== undefined && (
               <div className="flex flex-col gap-1">
                 <div

@@ -597,20 +597,21 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * @description MVP3 · video del evento: estado de la clasificación del tipo de actividad. El frontend lo consulta cada
-         *     pocos segundos mientras el estado es `pendiente` o `procesando`. Misma visibilidad que el detalle del
-         *     evento (para el creador, también sus eventos ocultos); 404 si no es visible o no tiene video.
+         * @description MEDIA-2: estado del análisis del video y categoría sugerida. El frontend lo consulta cada pocos
+         *     segundos mientras el estado es `pendiente` o `procesando`. Misma visibilidad que el detalle del evento
+         *     (para el creador, también sus eventos ocultos); 404 si no es visible o no tiene video.
          */
         get: operations["eventos_video_retrieve"];
         /**
-         * @description MVP3 · video corto opcional del evento: MP4 o WebM, 50 MB y 60 segundos como máximo. Solo el creador.
-         *     Guarda el archivo y responde de inmediato con el video en estado `pendiente`; la clasificación del tipo
-         *     de actividad corre en segundo plano y no bloquea la publicación. Si ya había un video, lo reemplaza y
-         *     reinicia la clasificación. Si el archivo no cumple los límites responde 400 con { "video": ["mensaje"] }.
+         * @description MEDIA-1: video corto opcional del evento (MP4 o WebM, 50 MB y 60 segundos como máximo; límites
+         *     provisionales). Solo el creador. Guarda el archivo y responde de inmediato con el video en estado
+         *     `pendiente`; el análisis (MEDIA-2) corre en segundo plano y no bloquea la publicación. Si ya había un
+         *     video, lo reemplaza, descarta la sugerencia anterior y analiza el nuevo. Si el archivo no cumple los
+         *     límites responde 400 con { "video": ["mensaje"] }.
          */
         put: operations["eventos_video_update"];
         post?: never;
-        /** @description MVP3: quitar el video del evento. Solo el creador. */
+        /** @description MEDIA-1: quitar el video del evento (y su sugerencia). Solo el creador. */
         delete: operations["eventos_video_destroy"];
         options?: never;
         head?: never;
@@ -1093,13 +1094,13 @@ export interface components {
             /** Format: email */
             email: string;
         };
-        /** @description MVP3: video del evento y resultado de la clasificación del tipo de actividad. */
+        /** @description MEDIA-1 y MEDIA-2: video del evento y categoría que sugiere su análisis. */
         VideoEvento: {
             /** Format: uri */
             readonly url: string;
             readonly estado: components["schemas"]["EstadoVideoEnum"];
-            /** @description Nombre legible del tipo de actividad (p. ej. «Taller»). Es null mientras el estado no sea `listo` y también si la clasificación no fue concluyente. */
-            readonly tipo_actividad: string | null;
+            /** @description Categoría activa del catálogo que sugiere el análisis del video. Es null mientras el estado no sea `listo` y también si el análisis no fue concluyente. Nunca se asigna sola al evento (MEDIA-2). */
+            readonly categoria_sugerida: components["schemas"]["Categoria"] | null;
             /** Format: double */
             readonly confianza: number | null;
         };
