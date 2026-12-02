@@ -135,6 +135,14 @@ VISION.update({
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "qwen/qwen3-vl-235b-a22b-instruct")
 OPENROUTER_SITE_URL = os.environ.get("OPENROUTER_SITE_URL", "")
+# CREATE-1: configuración del OCR y sus límites por usuario.
+VISION_PROVEEDORES = lista_env("VISION_PROVEEDORES") or ["groq", "openrouter"]
+GROQ_VISION_MODEL = os.environ.get("GROQ_VISION_MODEL", GROQ_MODEL)
+OPENROUTER_VISION_MODEL = os.environ.get("OPENROUTER_VISION_MODEL", OPENROUTER_MODEL)
+VISION_TIMEOUT_SECONDS = float(os.environ.get("VISION_TIMEOUT_SECONDS") or VISION["TIMEOUT_SEGUNDOS"])
+VISION_THROTTLE_MINUTE = int(os.environ.get("VISION_THROTTLE_MINUTE") or 10)
+VISION_THROTTLE_DAY = int(os.environ.get("VISION_THROTTLE_DAY") or 30)
+VISION_MAX_PIXELES = int(os.environ.get("VISION_MAX_PIXELES") or 25_000_000)
 
 CORS_ALLOWED_ORIGINS = lista_env("CORS_ALLOWED_ORIGINS")
 
