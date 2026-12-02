@@ -92,7 +92,7 @@ export function TarjetaEventoPropio({
           </button>
         )}
       </div>
-      {evento.verificacion_imagen && evento.verificacion_imagen !== 'aprobada' && (
+      {!evento.oculto && evento.verificacion_imagen && evento.verificacion_imagen !== 'aprobada' && (
         <p role="status" className="flex items-center rounded-control bg-badge px-3 py-2 text-[13px] font-semibold text-accion">
           Pendiente de revisión
         </p>

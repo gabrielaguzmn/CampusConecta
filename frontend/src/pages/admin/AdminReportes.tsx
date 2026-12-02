@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Expand } from 'lucide-react'
 import { useCasos, useRefrescar, useRetenciones, type Caso, type EstadoCaso } from '../../api/admin'
 import { api } from '../../api/client'
 import { useNormas } from '../../api/queries'
@@ -38,6 +39,7 @@ function TarjetaRetencion({ caso }: { caso: Caso }) {
   const normas = useNormas()
   const refrescar = useRefrescar()
   const { enviando, errores, ejecutar } = useAccion()
+  const [verImagenCompleta, setVerImagenCompleta] = useState(false)
   const [ocultando, setOcultando] = useState(false)
   const [norma, setNorma] = useState('')
   const [explicacion, setExplicacion] = useState('')
@@ -72,7 +74,19 @@ function TarjetaRetencion({ caso }: { caso: Caso }) {
     <article aria-label={`Evento pendiente de revisión: ${caso.evento.nombre}`} className="flex flex-col gap-4 rounded-tarjeta bg-superficie p-5 shadow-tarjeta md:p-6">
       <div className="flex flex-col gap-3 md:flex-row">
         {caso.evento.imagen && (
-          <img src={caso.evento.imagen} alt={`Imagen del evento ${caso.evento.nombre}`} className="max-h-64 w-full rounded-control object-contain bg-fondo md:w-56" />
+          <button
+            type="button"
+            onClick={() => setVerImagenCompleta(true)}
+            aria-label={`Ampliar imagen y ver análisis de ${caso.evento.nombre}`}
+            title="Ampliar imagen y ver análisis"
+            className="group relative block w-full shrink-0 overflow-hidden rounded-control bg-fondo text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primario md:w-56"
+          >
+            <img src={caso.evento.imagen} alt={`Imagen del evento ${caso.evento.nombre}`} className="max-h-64 w-full object-contain" />
+            <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-2 bg-texto/70 px-3 py-2 text-sm font-semibold text-superficie opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-visible:opacity-100">
+              <Expand size={16} aria-hidden />
+              Ampliar imagen
+            </span>
+          </button>
         )}
         <div className="flex flex-1 flex-col gap-2">
           <div className="flex flex-wrap gap-2">
@@ -115,6 +129,46 @@ function TarjetaRetencion({ caso }: { caso: Caso }) {
           <AccionModal variante="destructiva" disabled={!norma || !explicacion.trim() || enviando} onClick={confirmarOcultamiento}>
             Confirmar ocultamiento
           </AccionModal>
+        </Modal>
+      )}
+      {verImagenCompleta && caso.evento.imagen && (
+        <Modal
+          titulo={`Análisis de imagen: ${caso.evento.nombre}`}
+          onCerrar={() => setVerImagenCompleta(false)}
+          ancho="max-w-6xl"
+          className="p-4 md:p-6"
+        >
+          <div className="grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(260px,0.8fr)]">
+            <img
+              src={caso.evento.imagen}
+              alt={`Imagen ampliada del evento ${caso.evento.nombre}`}
+              className="max-h-[72vh] min-h-0 w-full rounded-control bg-fondo object-contain"
+            />
+            <div className="flex flex-col gap-4">
+              <div>
+                <h3 className="font-semibold">{caso.evento.nombre}</h3>
+                <p className="mt-1 text-sm text-texto-secundario">
+                  Creado por {caso.evento.creador.nombre} · {caso.evento.creador.email}
+                </p>
+                {caso.fecha_retencion && (
+                  <p className="mt-1 text-sm text-texto-secundario">
+                    Retenido el {fechaRetencion.format(new Date(caso.fecha_retencion))}
+                  </p>
+                )}
+              </div>
+              <div>
+                <h4 className="mb-2 text-sm font-semibold">Resultado del análisis</h4>
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+                  {nivelesRiesgo(caso).map(([nombre, nivel]) => (
+                    <div key={nombre}>
+                      <dt className="font-medium">{nombre}</dt>
+                      <dd className="text-texto-secundario">{nivel}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            </div>
+          </div>
         </Modal>
       )}
     </article>
