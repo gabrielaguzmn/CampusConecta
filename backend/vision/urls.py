@@ -1,7 +1,7 @@
 from django.urls import path
 
-from vision import views
+from vision.views import AnalizarImagenView
 
 urlpatterns = [
-    path("imagenes/analizar/", views.AnalizarImagenView.as_view(), name="ia-analizar-imagen"),
+    path("analizar-imagen/", AnalizarImagenView.as_view(), name="vision-analizar-imagen"),
 ]

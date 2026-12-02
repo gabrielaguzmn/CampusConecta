@@ -30,7 +30,9 @@ export function SugerenciaVideo({
       </p>
     )
   }
-  const sugerida = video.estado === 'listo' ? categoriasActivas.find((c) => c.id === video.categoria_sugerida?.id) : undefined
+  const sugerida = video.estado === 'listo'
+    ? categoriasActivas.find((categoria) => categoria.id === video.categoria_sugerida?.id)
+    : undefined
   if (!sugerida) {
     // CA-5: el análisis no fue concluyente o falló; el video sigue adjunto.
     return (

@@ -187,7 +187,8 @@ Arranca las dos partes, cada una en su terminal, y abre <http://localhost:5173>.
 # Terminal 1: backend (API en http://localhost:8000/api/)
 cd backend
 set -a; source .env; set +a
-.venv/bin/python manage.py runserver
+.venv/bin/python manage.py runserver #o
+.\.venv\Scripts\python.exe manage.py runserver
 
 # Terminal 2: frontend
 cd frontend

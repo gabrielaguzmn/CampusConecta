@@ -1,136 +1,239 @@
-"""Análisis común de imágenes: validación, SHA-256, caché y decisión de moderación."""
-
 import hashlib
 import logging
-from io import BytesIO
+import io
 
 from django.conf import settings
 from django.db import transaction
-from django.utils import timezone
-from PIL import Image, UnidentifiedImageError
+from django.db.models import Q
+from PIL import Image
+from rest_framework.exceptions import ValidationError
 
+from eventos.sugerencias import categorias_sugeribles, interpretar_respuesta
+from multimedia.errores import ErrorAnalisis
+from multimedia.fotogramas import extraer_fotogramas
+from vision.adaptadores import AdaptadorGroq, AdaptadorOpenRouter
+from vision.models import AnalisisVisual
 from vision.models import AnalisisIA
 from vision.proveedores import ErrorProveedor, RespuestaNoConcluyente, analizar
-
-registro = logging.getLogger(__name__)
+from django.utils import timezone
 
 NIVELES = ("UNKNOWN", "VERY_UNLIKELY", "UNLIKELY", "POSSIBLE", "LIKELY", "VERY_LIKELY")
-CATEGORIAS = ("adult", "spoof", "medical", "violence", "racy")
-
-
-class ImagenInvalida(Exception):
-    pass
-
-
-def _contenido_y_formato(archivo):
-    if archivo.size > 5 * 1024 * 1024:
-        raise ImagenInvalida("La imagen no puede superar 5 MB.")
-    archivo.seek(0)
-    contenido = archivo.read()
-    archivo.seek(0)
-    try:
-        imagen = Image.open(BytesIO(contenido))
-        formato = imagen.format
-        imagen.verify()
-    except (UnidentifiedImageError, OSError, ValueError):
-        raise ImagenInvalida("La imagen debe ser un archivo JPG o PNG válido.")
-    if formato not in ("JPEG", "PNG"):
-        raise ImagenInvalida("La imagen debe ser JPG o PNG.")
-    return contenido, "image/jpeg" if formato == "JPEG" else "image/png"
-
-
-def _version_pipeline():
-    return (
-        f"groq:{settings.GROQ_MODEL}|openrouter:{settings.OPENROUTER_MODEL}|"
-        f"prompt:{settings.VISION['PROMPT_VERSION']}"
-    )
-
-
-def _prompt_moderacion():
-    return (
-        "Analiza únicamente el contenido visual de esta imagen para moderación de eventos. "
-        "Devuelve exclusivamente un objeto JSON con exactamente las claves adult, spoof, medical, violence y racy. "
-        "Cada valor debe ser uno de UNKNOWN, VERY_UNLIKELY, UNLIKELY, POSSIBLE, LIKELY o VERY_LIKELY. "
-        "No incluyas explicaciones, texto adicional ni otras claves. No decidas acciones administrativas."
-    )
-
-
-def _validar_resultado(resultado):
-    if set(resultado) != set(CATEGORIAS):
-        raise RespuestaNoConcluyente("categorias_invalidas")
-    if any(not isinstance(resultado[categoria], str) or resultado[categoria] not in NIVELES for categoria in CATEGORIAS):
-        raise RespuestaNoConcluyente("nivel_invalido")
-    return {categoria: resultado[categoria] for categoria in CATEGORIAS}
-
-
-def _guardar_error(analisis, codigo):
-    analisis.estado = AnalisisIA.ERROR
-    analisis.codigo_error = codigo[:80]
-    analisis.completado_en = timezone.now()
-    analisis.save(update_fields=["estado", "codigo_error", "completado_en", "intentos"])
+_CATEGORIAS_MODERACION = ("adult", "spoof", "medical", "violence", "racy")
 
 
 def analizar_moderacion(archivo):
-    contenido, mime = _contenido_y_formato(archivo)
-    huella = hashlib.sha256(contenido).hexdigest()
-    version = _version_pipeline()
-
+    """Flujo de moderación existente, conservado junto a la sugerencia de categoría."""
+    contenido = procesar_imagen(archivo)
+    huella = huella_sha256(contenido)
+    version = f"groq:{settings.GROQ_MODEL}|openrouter:{settings.OPENROUTER_MODEL}|prompt:{settings.VISION['PROMPT_VERSION']}"
     with transaction.atomic():
-        analisis, _ = AnalisisIA.objects.get_or_create(
-            huella=huella,
-            operacion=AnalisisIA.MODERACION,
-            version_modelo=version,
-            defaults={"estado": AnalisisIA.PENDIENTE},
-        )
-        analisis = AnalisisIA.objects.select_for_update().get(pk=analisis.pk)
-        if analisis.estado == AnalisisIA.COMPLETADO:
-            return huella, analisis
-
-        analisis.estado = AnalisisIA.EN_PROCESO
-        analisis.codigo_error = ""
-        analisis.completado_en = None
-        analisis.intentos += 1
-        analisis.save(update_fields=["estado", "codigo_error", "completado_en", "intentos"])
+        registro_ia, _ = AnalisisIA.objects.get_or_create(huella=huella, operacion=AnalisisIA.MODERACION, version_modelo=version)
+        if registro_ia.estado == AnalisisIA.COMPLETADO:
+            return huella, registro_ia
+        registro_ia.estado, registro_ia.intentos = AnalisisIA.EN_PROCESO, registro_ia.intentos + 1
+        registro_ia.save(update_fields=["estado", "intentos"])
+        prompt = "Devuelve JSON con adult, spoof, medical, violence y racy; cada valor debe ser UNKNOWN, VERY_UNLIKELY, UNLIKELY, POSSIBLE, LIKELY o VERY_LIKELY."
         try:
-            respuesta, proveedor, modelo = analizar(contenido, mime, _prompt_moderacion())
-            resultado = _validar_resultado(respuesta)
-        except RespuestaNoConcluyente as error:
-            _guardar_error(analisis, str(error))
-            return huella, analisis
-        except ErrorProveedor as error:
-            _guardar_error(analisis, error.codigo)
-            registro.warning("El análisis de moderación terminó sin verificación confiable: %s.", error.codigo)
-            return huella, analisis
-
-        if any(nivel == "UNKNOWN" for nivel in resultado.values()):
-            analisis.proveedor = proveedor
-            analisis.resultado = resultado
-            analisis.estado = AnalisisIA.ERROR
-            analisis.codigo_error = "resultado_no_concluyente"
-            analisis.completado_en = timezone.now()
-            analisis.save(
-                update_fields=["proveedor", "resultado", "estado", "codigo_error", "completado_en", "intentos"]
-            )
-            return huella, analisis
-
-        analisis.proveedor = proveedor
-        analisis.resultado = resultado
-        analisis.estado = AnalisisIA.COMPLETADO
-        analisis.codigo_error = ""
-        analisis.completado_en = timezone.now()
-        analisis.save(
-            update_fields=["proveedor", "resultado", "estado", "codigo_error", "completado_en", "intentos"]
-        )
-        return huella, analisis
+            resultado, proveedor, _modelo = analizar(contenido, "image/jpeg", prompt)
+            if set(resultado) != set(_CATEGORIAS_MODERACION) or any(resultado[k] not in NIVELES for k in _CATEGORIAS_MODERACION):
+                raise RespuestaNoConcluyente("resultado_invalido")
+            registro_ia.estado, registro_ia.resultado, registro_ia.proveedor = AnalisisIA.COMPLETADO, resultado, proveedor
+            registro_ia.codigo_error = ""
+        except (ErrorProveedor, RespuestaNoConcluyente) as error:
+            registro_ia.estado, registro_ia.codigo_error = AnalisisIA.ERROR, getattr(error, "codigo", str(error))[:40]
+        registro_ia.completado_en = timezone.now()
+        registro_ia.save()
+        return huella, registro_ia
 
 
 def requiere_retencion(resultado):
     orden = {nivel: indice for indice, nivel in enumerate(NIVELES)}
-    return any(
-        orden[resultado[categoria]] >= orden[settings.VISION[clave]]
-        for categoria, clave in (
-            ("adult", "UMBRAL_ADULTO"),
-            ("violence", "UMBRAL_VIOLENCIA"),
-            ("racy", "UMBRAL_SUGERENTE"),
-        )
+    return any(orden[resultado[categoria]] >= orden[settings.VISION[clave]] for categoria, clave in (("adult", "UMBRAL_ADULTO"), ("violence", "UMBRAL_VIOLENCIA"), ("racy", "UMBRAL_SUGERENTE")))
+
+registro = logging.getLogger(__name__)
+
+
+def huella_sha256(contenido):
+    return hashlib.sha256(contenido).hexdigest()
+
+
+def procesar_imagen(archivo):
+    if archivo.size == 0:
+        raise ValidationError({"imagen": ["El archivo está vacío."]})
+    if archivo.size > settings.VISION["MAX_BYTES"]:
+        raise ValidationError({"imagen": [f"La imagen debe pesar {settings.VISION['MAX_BYTES'] // 1024 // 1024} MB como máximo."]})
+    archivo.seek(0)
+    contenido = archivo.read()
+    archivo.seek(0)
+    try:
+        imagen = Image.open(io.BytesIO(contenido))
+        imagen.verify()
+    except Exception:
+        raise ValidationError({"imagen": ["La imagen no es válida."]})
+    formato = None
+    try:
+        with Image.open(io.BytesIO(contenido)) as imagen_real:
+            formato = (imagen_real.format or "").upper()
+    except Exception:
+        formato = None
+    if formato not in {"JPEG", "PNG"}:
+        raise ValidationError({"imagen": ["La imagen debe ser JPG, JPEG o PNG."]})
+    return contenido
+
+
+def versiones():
+    return (
+        settings.VISION["CLASIFICADOR_VERSION"],
+        settings.VISION["MAPEO_VERSION"],
     )
+
+
+def modelo_respuesta(respuesta, tipo_archivo, sha256):
+    clasificador_version, mapeo_version = versiones()
+    try:
+        analisis = AnalisisVisual.objects.select_for_update().get(
+            sha256=sha256,
+            tipo_archivo=tipo_archivo,
+            clasificador_version=clasificador_version,
+            mapeo_version=mapeo_version,
+        )
+    except AnalisisVisual.DoesNotExist:
+        analisis = None
+    if analisis is not None:
+        if analisis.estado == AnalisisVisual.COMPLETADO:
+            return respuesta_analisis(analisis)
+        if analisis.estado in {AnalisisVisual.PROCESANDO, AnalisisVisual.PENDIENTE}:
+            return respuesta_analisis(analisis)
+    return None
+
+
+def respuesta_analisis(analisis):
+    categoria = analisis.categoria
+    if categoria is not None and not categoria.activa:
+        categoria = None
+    disponible = analisis.estado == AnalisisVisual.COMPLETADO and categoria is not None
+    if disponible:
+        return {
+            "status": AnalisisVisual.COMPLETADO,
+            "suggestion_available": True,
+            "media_type": analisis.tipo_archivo,
+            "suggested_category": {"id": categoria.pk, "name": categoria.nombre},
+            "confidence": analisis.confianza,
+        }
+    if analisis.estado == AnalisisVisual.SIN_SUGERENCIA:
+        return {
+            "status": AnalisisVisual.SIN_SUGERENCIA,
+            "suggestion_available": False,
+            "media_type": analisis.tipo_archivo,
+            "suggested_category": None,
+            "confidence": None,
+            "message": "No se encontró una categoría suficientemente confiable.",
+        }
+    if analisis.estado == AnalisisVisual.FALLIDO:
+        return {
+            "status": AnalisisVisual.FALLIDO,
+            "suggestion_available": False,
+            "media_type": analisis.tipo_archivo,
+            "suggested_category": None,
+            "confidence": None,
+            "message": "El servicio de análisis no está disponible. Puedes seleccionar una categoría manualmente.",
+        }
+    return {
+        "status": analisis.estado,
+        "suggestion_available": False,
+        "media_type": analisis.tipo_archivo,
+        "suggested_category": None,
+        "confidence": None,
+    }
+
+
+@transaction.atomic
+def analizar_imagen(archivo):
+    contenido = procesar_imagen(archivo)
+    sha256 = huella_sha256(contenido)
+    clasificador_version, mapeo_version = versiones()
+
+    analisis = AnalisisVisual.objects.select_for_update().filter(
+        sha256=sha256,
+        tipo_archivo="image",
+        clasificador_version=clasificador_version,
+        mapeo_version=mapeo_version,
+    ).first()
+    if analisis is not None:
+        return respuesta_analisis(analisis)
+
+    analisis = AnalisisVisual.objects.create(
+        sha256=sha256,
+        tipo_archivo="image",
+        estado=AnalisisVisual.PROCESANDO,
+        clasificador_version=clasificador_version,
+        mapeo_version=mapeo_version,
+    )
+    imagenes = [normalizar_imagen(contenido)]
+    categorias = categorias_sugeribles()
+    respuesta = None
+    proveedor = None
+    modelo = None
+
+    proveedores = [AdaptadorGroq()]
+    if settings.OPENROUTER_API_KEY:
+        proveedores.append(AdaptadorOpenRouter())
+
+    try:
+        if not categorias:
+            respuesta = {}
+        else:
+            for adaptador in proveedores:
+                try:
+                    respuesta = adaptador.clasificar(imagenes, categorias)
+                    proveedor = adaptador.nombre
+                    modelo = settings.GROQ_MODEL if proveedor == "groq" else settings.OPENROUTER_MODEL
+                    break
+                except ErrorAnalisis as error:
+                    registro.warning("El proveedor %s no pudo analizar la imagen: %s", adaptador.nombre, error)
+    except Exception:
+        registro.exception("Fallo inesperado al analizar una imagen")
+        respuesta = None
+
+    if respuesta is None:
+        analisis.estado = AnalisisVisual.FALLIDO
+        analisis.mensaje = "El servicio de análisis no está disponible."
+        analisis.proveedor = proveedor or ""
+        analisis.modelo = modelo or ""
+        analisis.save(update_fields=["estado", "mensaje", "proveedor", "modelo", "actualizado_en"])
+        return respuesta_analisis(analisis)
+
+    sugerencia = interpretar_respuesta(
+        respuesta,
+        categorias_sugeribles(),
+        settings.VISION["CONFIANZA_MINIMA"],
+    )
+    if sugerencia is None:
+        analisis.estado = AnalisisVisual.SIN_SUGERENCIA
+        analisis.respuesta_normalizada = respuesta
+        analisis.proveedor = proveedor or ""
+        analisis.modelo = modelo or ""
+        analisis.save(update_fields=["estado", "respuesta_normalizada", "proveedor", "modelo", "actualizado_en"])
+    else:
+        analisis.estado = AnalisisVisual.COMPLETADO
+        analisis.categoria = sugerencia.categoria
+        analisis.confianza = sugerencia.confianza
+        analisis.respuesta_normalizada = respuesta
+        analisis.proveedor = proveedor or ""
+        analisis.modelo = modelo or ""
+        analisis.save(update_fields=[
+            "estado", "categoria", "confianza", "respuesta_normalizada", "proveedor", "modelo", "actualizado_en"
+        ])
+    return respuesta_analisis(analisis)
+
+
+def normalizar_imagen(contenido):
+    with Image.open(io.BytesIO(contenido)) as imagen:
+        rgb = imagen.convert("RGB")
+        maximo = settings.VISION["LADO_MAXIMO"]
+        escala = min(1, maximo / max(rgb.size))
+        if escala < 1:
+            rgb = rgb.resize((round(rgb.width * escala), round(rgb.height * escala)))
+        salida = io.BytesIO()
+        rgb.save(salida, format="JPEG", quality=settings.VISION["CALIDAD_JPEG"])
+        return salida.getvalue()
