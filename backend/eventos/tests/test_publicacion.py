@@ -1,6 +1,8 @@
 import io
 import os
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
@@ -10,6 +12,7 @@ from rest_framework.test import APIClient
 
 from eventos.models import CANCELADA, EN_VIVO, FINALIZADA, PROXIMA, Categoria, Evento, Fecha, Ubicacion
 from eventos.tests.base import BaseEventosTest, en
+from vision.models import AnalisisIA
 
 
 def imagen(formato="PNG", tamano=(10, 10), ruido=False, nombre="foto.png"):
@@ -113,7 +116,19 @@ class ImagenTests(BaseEventosTest):
         self.evento = self.crear_evento()
         self.url = f"/api/eventos/{self.evento.pk}/imagen/"
 
-    def test_PUBLICATION_1_c4_sube_imagen_png_o_jpg(self):
+    @patch("eventos.views.analizar_moderacion")
+    def test_PUBLICATION_1_c4_sube_imagen_png_o_jpg(self, analizar_moderacion):
+        resultado_seguro = SimpleNamespace(
+            estado=AnalisisIA.COMPLETADO,
+            resultado={
+                "adult": "VERY_UNLIKELY",
+                "spoof": "VERY_UNLIKELY",
+                "medical": "VERY_UNLIKELY",
+                "violence": "VERY_UNLIKELY",
+                "racy": "VERY_UNLIKELY",
+            },
+        )
+        analizar_moderacion.return_value = ("a" * 64, resultado_seguro)
         for archivo in [imagen("PNG"), imagen("JPEG", nombre="foto.jpg")]:
             respuesta = self.client.put(self.url, {"imagen": archivo}, format="multipart")
             self.assertEqual(respuesta.status_code, 200)
