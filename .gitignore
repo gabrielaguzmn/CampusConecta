@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Entorno y datos locales
+.env
+.env.*
+!.env.example
+backend/media/
+backend/semantic-model/
+docs/
+
+# Caché de compilación de TypeScript
+*.tsbuildinfo
+
+.~lock.*#
+entrega_taller2/
+entrega_taller3/

@@ -1,0 +1,486 @@
+import { useMemo, useRef, useState } from 'react'
+import { Controller, useFieldArray, useForm } from 'react-hook-form'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { z } from 'zod'
+import { useQueryClient } from '@tanstack/react-query'
+import { CalendarPlus, CalendarX, Trash2, X } from 'lucide-react'
+import { api, todosLosMensajes } from '../../api/client'
+import type { CamposAfiche } from '../../api/ia'
+import { AsistenteVoz, type CampoVoz } from '../../components/AsistenteVoz'
+import { useCategorias, useUbicaciones } from '../../api/queries'
+import type { components } from '../../api/schema'
+import { subirVideo, useVideoEvento, validarVideo } from '../../api/video'
+import { SugerenciaVideo } from '../../components/VideoEvento'
+import { AccionModal } from '../../components/AccionModal'
+import { CampoSeleccion } from '../../components/CampoSeleccion'
+import { CampoTexto } from '../../components/CampoTexto'
+import { Modal } from '../../components/Modal'
+import { ETIQUETAS_AFICHE, sugerenciasDeAfiche, type RutaAfiche, type Sugerencia } from '../../lib/afiche'
+import { formatoDia, isoALocal, localAIso } from '../../lib/formato'
+// Ajusta la ruta si la carpeta del mapa se llama distinto (donde están MapaCampus.tsx y mapa.css).
+import { CampoUbicacionMapa } from '../evento/Campoubicacionmapa'
+import { MarcaIA, PrellenarAfiche } from './PrellenarAfiche'
+
+type Evento = components['schemas']['Evento']
+
+// PUBLICATION-1 · Figma 34:17 (Mobile) y 34:161 (Desktop). Campos de RF-008 y RF-010 tal cual (G-39).
+// Respecto a Figma (G-09, G-43): «Ubicación» es el selector del catálogo (RF-009); «Ubicación exacta» es el detalle
+// opcional (RF-010); se añaden «Responsable» y los opcionales; cada fecha pide inicio y fin (G-30, G-31);
+// «Detalles» no se incluye porque sus dos ejemplos ya los cubren las fechas y la descripción.
+const fecha = z
+  .object({
+    id: z.number().optional(),
+    inicio: z.string().min(1, 'Indica la fecha y hora de inicio.'),
+    fin: z.string().min(1, 'Indica la fecha y hora de finalización.'),
+  })
+  .refine((f) => f.fin > f.inicio, { path: ['fin'], message: 'El fin debe ser posterior al inicio.' })
+
+const esquemaBase = z.object({
+  nombre: z.string().trim().min(1, 'Escribe el nombre del evento.'),
+  descripcion: z.string().trim().min(1, 'Escribe la descripción del evento.'),
+  categoria: z.string().min(1, 'Elige una categoría.'),
+  ubicacion: z.string().min(1, 'Elige una ubicación.'),
+  detalle_ubicacion: z.string(),
+  responsable: z.string().trim().min(1, 'Escribe quién es responsable del evento.'),
+  fechas: z.array(fecha),
+  cupo: z.string().regex(/^([1-9]\d*)?$/, 'El cupo debe ser un número entero positivo.'),
+  contacto: z.string(),
+  enlace_externo: z.union([z.literal(''), z.url({ protocol: /^https?$/, error: 'Introduce un enlace que empiece por http:// o https://.' })]),
+})
+// Al crear hace falta al menos una fecha. Al editar puede no haber ninguna próxima (todas en vivo, finalizadas o
+// canceladas) y aun así se pueden corregir los datos del evento (PUBLICATION-3).
+const crearEsquema = (editando: boolean) =>
+  editando ? esquemaBase : esquemaBase.extend({ fechas: z.array(fecha).min(1, 'Agrega al menos una fecha.') })
+type Datos = z.infer<typeof esquemaBase>
+
+const TIPOS_IMAGEN = ['image/jpeg', 'image/png']
+const MAX_IMAGEN = 5 * 1024 * 1024 // G-07
+
+function valoresIniciales(evento?: Evento): Datos {
+  return {
+    nombre: evento?.nombre ?? '',
+    descripcion: evento?.descripcion ?? '',
+    categoria: evento ? String(evento.categoria.id) : '',
+    ubicacion: evento ? String(evento.ubicacion.id) : '',
+    detalle_ubicacion: evento?.detalle_ubicacion ?? '',
+    responsable: evento?.responsable ?? '',
+    // Al editar solo se modifican las fechas próximas (PUBLICATION-3 · criterio 4).
+    fechas: evento
+      ? evento.fechas.filter((f) => f.estado === 'proxima').map((f) => ({ id: f.id, inicio: isoALocal(f.inicio), fin: isoALocal(f.fin) }))
+      : [{ inicio: '', fin: '' }],
+    cupo: evento?.cupo ? String(evento.cupo) : '',
+    contacto: evento?.contacto ?? '',
+    enlace_externo: evento?.enlace_externo ?? '',
+  }
+}
+
+export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerrar: () => void }) {
+  const editando = Boolean(evento)
+  const cliente = useQueryClient()
+  const categorias = useCategorias()
+  const ubicaciones = useUbicaciones()
+  const [imagen, setImagen] = useState<File>()
+  const [errorImagen, setErrorImagen] = useState<string>()
+  // MEDIA-1 · video corto opcional: se valida al elegirlo y se sube después de guardar el evento, con su progreso.
+  // Al editar también se puede quitar (CA-3); se quita al guardar, como los demás cambios.
+  const [video, setVideo] = useState<File>()
+  const [quitarVideo, setQuitarVideo] = useState(false)
+  const [errorVideo, setErrorVideo] = useState<string>()
+  const [validandoVideo, setValidandoVideo] = useState(false)
+  const [progresoVideo, setProgresoVideo] = useState<number>()
+  const eleccionVideo = useRef(0)
+  const videoActual = useVideoEvento(evento?.id, evento?.video)
+  // Si el evento se creó pero falló la subida de la imagen o del video, reintentar no debe crearlo otra vez.
+  const [idCreado, setIdCreado] = useState<number>()
+  const [errores, setErrores] = useState<string[]>([])
+  const [camposVoz, setCamposVoz] = useState<string[]>([])
+    // CREATE-1: valores sugeridos por la IA (para marcarlos), sugerencias no aplicadas porque el campo ya tenía datos
+  // y avisos de lo que el afiche no traía.
+  const [sugeridos, setSugeridos] = useState<Partial<Record<RutaAfiche, Sugerencia>>>({})
+  const [pendientes, setPendientes] = useState<Partial<Record<RutaAfiche, Sugerencia>>>({})
+  const [avisosIA, setAvisosIA] = useState<string[]>([])
+  const { register, control, watch, handleSubmit, formState, getValues, setValue } = useForm<Datos>({
+    resolver: zodResolver(useMemo(() => crearEsquema(editando), [editando])),
+    mode: 'onChange',
+    defaultValues: valoresIniciales(evento),
+  })
+  const fechas = useFieldArray({ control, name: 'fechas' })
+  const { errors } = formState
+  function registrar(campo: keyof Datos) {
+    return register(campo, { onChange: () => setCamposVoz((actuales) => actuales.filter((actual) => actual !== campo)) })
+  }
+  function agregarFechaPorVoz(valor: { inicio: string; fin: string }) {
+    const actuales = watch('fechas')
+    const indiceVacio = actuales.findIndex((fecha) => !fecha.inicio && !fecha.fin)
+    if (indiceVacio >= 0) {
+      setValue(`fechas.${indiceVacio}.inicio`, valor.inicio, { shouldValidate: true, shouldDirty: true })
+      setValue(`fechas.${indiceVacio}.fin`, valor.fin, { shouldValidate: true, shouldDirty: true })
+      return indiceVacio
+    }
+    fechas.append(valor)
+    return actuales.length
+  }
+  // «Corregir» una fecha dictada: si es la única fila, se vacía; si no, se quita.
+  function quitarFechaPorVoz(indice: number) {
+    if (watch('fechas').length <= 1) {
+      setValue(`fechas.${indice}.inicio`, '', { shouldDirty: true })
+      setValue(`fechas.${indice}.fin`, '', { shouldDirty: true })
+      return
+    }
+    fechas.remove(indice)
+  }
+
+  function elegirImagen(archivo?: File) {
+    setErrorImagen(undefined)
+    setImagen(undefined)
+    if (!archivo) return
+    if (!TIPOS_IMAGEN.includes(archivo.type) || archivo.size > MAX_IMAGEN) {
+      setErrorImagen('La imagen debe ser JPG o PNG de 5 MB como máximo.')
+      return
+    }
+    setImagen(archivo)
+  }
+
+  function usarSugerencia(ruta: RutaAfiche, sugerencia: Sugerencia) {
+    setValue(ruta, sugerencia.valor, { shouldValidate: true, shouldDirty: true })
+    setSugeridos((previos) => ({ ...previos, [ruta]: sugerencia }))
+  }
+
+  // Solo se rellenan los campos vacíos; los que ya tienen datos piden confirmación.
+  function aplicarSugerencias(campos: CamposAfiche) {
+    const { sugerencias, avisos } = sugerenciasDeAfiche(campos, (ubicaciones.data ?? []).map((u) => u.id))
+    const conflictos: Partial<Record<RutaAfiche, Sugerencia>> = {}
+    for (const [ruta, sugerencia] of Object.entries(sugerencias) as [RutaAfiche, Sugerencia][]) {
+      if (ruta.startsWith('fechas.') && fechas.fields.length === 0) continue
+      const actual = getValues(ruta)
+      if (!actual) usarSugerencia(ruta, sugerencia)
+      else if (actual !== sugerencia.valor) conflictos[ruta] = sugerencia
+    }
+    setPendientes(conflictos)
+    setAvisosIA(avisos)
+  }
+
+  function marca(ruta: RutaAfiche) {
+    const sugerencia = sugeridos[ruta]
+    return sugerencia && watch(ruta) === sugerencia.valor ? <MarcaIA confianza={sugerencia.confianza} /> : null
+  }
+
+  async function subirImagen(id: number) {
+    if (!imagen) return []
+    const { error } = await api.PUT('/api/eventos/{id}/imagen/', {
+      params: { path: { id } },
+      body: { imagen: imagen as unknown as string },
+      bodySerializer: () => {
+        const datos = new FormData()
+        datos.append('imagen', imagen)
+        return datos
+      },
+    })
+    return error ? todosLosMensajes(error) : []
+  }
+
+  async function elegirVideo(archivo?: File) {
+    const eleccion = ++eleccionVideo.current
+    setErrorVideo(undefined)
+    setVideo(undefined)
+    setValidandoVideo(false)
+    if (!archivo) return
+    setValidandoVideo(true)
+    const error = await validarVideo(archivo)
+    // Si mientras tanto se eligió otro archivo, este resultado ya no aplica.
+    if (eleccion !== eleccionVideo.current) return
+    setValidandoVideo(false)
+    if (error) setErrorVideo(error)
+    else {
+      setVideo(archivo)
+      setQuitarVideo(false)
+    }
+  }
+
+  async function guardarVideo(id: number) {
+    if (!video && quitarVideo) {
+      const { error } = await api.DELETE('/api/eventos/{id}/video/', { params: { path: { id } } })
+      return error ? todosLosMensajes(error) : []
+    }
+    if (!video) return []
+    setProgresoVideo(0)
+    const mensajes = await subirVideo(id, video, setProgresoVideo)
+    setProgresoVideo(undefined)
+    return mensajes
+  }
+
+  async function enviar(datos: Datos) {
+    setErrores([])
+    const comunes = {
+      nombre: datos.nombre,
+      descripcion: datos.descripcion,
+      categoria: Number(datos.categoria),
+      ubicacion: Number(datos.ubicacion),
+      detalle_ubicacion: datos.detalle_ubicacion,
+      responsable: datos.responsable,
+      cupo: datos.cupo ? Number(datos.cupo) : null,
+      contacto: datos.contacto,
+      enlace_externo: datos.enlace_externo,
+    }
+    let id = evento?.id ?? idCreado
+    let mensajes: string[] = []
+    if (!evento && !idCreado) {
+      const { data, error } = await api.POST('/api/eventos/', {
+        body: { ...comunes, fechas: datos.fechas.map((f) => ({ inicio: localAIso(f.inicio), fin: localAIso(f.fin) })) },
+      })
+      id = data?.id
+      setIdCreado(id)
+      mensajes = todosLosMensajes(error)
+    } else if (evento) {
+      const { error } = await api.PATCH('/api/eventos/{id}/', { params: { path: { id: evento.id } }, body: comunes })
+      mensajes = todosLosMensajes(error)
+      // PUBLICATION-3 · criterio 2: solo se envían las fechas que cambiaron; las demás no se tocan.
+      for (const f of datos.fechas) {
+        const original = evento.fechas.find((o) => o.id === f.id)
+        const sinCambios = original && isoALocal(original.inicio) === f.inicio && isoALocal(original.fin) === f.fin
+        if (!f.id || !original || sinCambios) continue
+        const { error: errorFecha } = await api.PATCH('/api/fechas/{id}/', {
+          params: { path: { id: f.id } },
+          body: { inicio: localAIso(f.inicio), fin: localAIso(f.fin) },
+        })
+        mensajes.push(...todosLosMensajes(errorFecha))
+      }
+    }
+    if (id && !mensajes.length) mensajes = await subirImagen(id)
+    if (id && !mensajes.length) mensajes = await guardarVideo(id)
+    if (id) {
+      // RNF-005: los cambios se ven en la siguiente consulta de Mis Eventos, el feed y el mapa.
+      cliente.removeQueries({ queryKey: ['video', id] })
+      await Promise.all(['mis-eventos', 'eventos', 'mapa', 'evento'].map((clave) => cliente.invalidateQueries({ queryKey: [clave] })))
+    }
+    if (mensajes.length && !evento && id) {
+      mensajes = ['El evento ya se publicó, pero falta un archivo. Corrígelo y vuelve a intentarlo, o cierra y agrégalo luego desde «Editar».', ...mensajes]
+    }
+    if (mensajes.length) setErrores(mensajes)
+    else onCerrar()
+  }
+
+  return (
+    <Modal titulo={editando ? 'Editar evento' : 'Crear evento'} onCerrar={onCerrar} className="p-6 md:p-8">
+      <form onSubmit={handleSubmit(enviar)} noValidate className="flex flex-col gap-6">
+        <div className="flex flex-col gap-4">
+          {!editando && (
+            <AsistenteVoz
+              categorias={(categorias.data ?? []).map((item) => ({ id: item.id, nombre: item.nombre }))}
+              ubicaciones={(ubicaciones.data ?? []).map((item) => ({ id: item.id, nombre: item.nombre }))}
+              setValue={(campo, valor, opciones) => setValue(campo as CampoVoz & keyof Datos, valor, opciones)}
+              appendFecha={agregarFechaPorVoz}
+              quitarFecha={quitarFechaPorVoz}
+              valorActual={(campo) => String(watch(campo as keyof Datos) ?? '')}
+              tieneFecha={() => watch('fechas').some((f) => f.inicio && f.fin)}
+              onFieldsVoice={(campos) => setCamposVoz((actuales) => [...new Set([...actuales, ...campos])])}
+            />
+          )}
+          <CampoTexto etiqueta="Nombre del evento" placeholder="Ej. Taller de cerámica" error={errors.nombre?.message} className={camposVoz.includes('nombre') ? 'ring-2 ring-primario rounded-control' : ''} {...registrar('nombre')} />
+          {marca('nombre')}
+          <CampoTexto etiqueta="Descripción" multilinea placeholder="Describe el evento y qué incluye" error={errors.descripcion?.message} className={camposVoz.includes('descripcion') ? 'ring-2 ring-primario rounded-control' : ''} {...registrar('descripcion')} />
+          {marca('descripcion')}
+          <CampoSeleccion
+            etiqueta="Categoría"
+            error={errors.categoria?.message}
+            required
+            {...registrar('categoria')}
+          >
+            <option value="" disabled>
+              Selecciona una categoría
+            </option>
+            {categorias.data?.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.nombre}
+              </option>
+            ))}
+          </CampoSeleccion>
+          {/* MEDIA-2: sugerencia de categoría a partir del video ya guardado; se acepta o se ignora (CA-3). */}
+          {editando && videoActual && !video && !quitarVideo && (
+            <SugerenciaVideo
+              video={videoActual}
+              categoriasActivas={categorias.data ?? []}
+              categoriaElegida={watch('categoria')}
+              onUsar={(id) => setValue('categoria', String(id), { shouldValidate: true, shouldDirty: true })}
+            />
+          )}
+          {/* RF-009: ubicación del catálogo, elegida en el select o tocando el mapa. El campo del formulario es texto
+              (como el select original), por eso el id se guarda con String(). */}
+          <Controller
+            name="ubicacion"
+            control={control}
+            render={({ field }) => (
+              <CampoUbicacionMapa
+                ubicaciones={ubicaciones.data ?? []}
+                value={field.value ? Number(field.value) : undefined}
+                onChange={(id) => field.onChange(String(id))}
+                colorCategoria={categorias.data?.find((c) => String(c.id) === watch('categoria'))?.color ?? undefined}
+                error={errors.ubicacion?.message}
+              />
+            )}
+          />
+          {marca('ubicacion')}
+          <CampoTexto etiqueta="Ubicación exacta (opcional)" placeholder="Ej. Sala de arte · Edificio C" className={camposVoz.includes('detalle_ubicacion') ? 'ring-2 ring-primario rounded-control' : ''} {...registrar('detalle_ubicacion')} />
+          <CampoTexto etiqueta="Responsable" placeholder="Persona o grupo que organiza" error={errors.responsable?.message} className={camposVoz.includes('responsable') ? 'ring-2 ring-primario rounded-control' : ''} {...registrar('responsable')} />
+
+          <fieldset className="flex flex-col gap-3">
+            <legend className="mb-2 text-sm font-semibold">{editando ? 'Sesiones próximas' : 'Fecha o fechas'}</legend>
+            {fechas.fields.map((campo, i) => (
+              <div key={campo.id} className="flex flex-col gap-2 rounded-control border border-borde p-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-[13px] font-semibold text-texto-secundario">
+                    {editando && campo.id && evento ? `Sesión del ${formatoDia(localAIso(campo.inicio))}` : `Fecha ${i + 1}`}
+                  </p>
+                  {!editando && fechas.fields.length > 1 && (
+                    <button type="button" onClick={() => fechas.remove(i)} aria-label={`Quitar fecha ${i + 1}`} className="flex size-8 items-center justify-center text-texto-secundario">
+                      <X size={18} aria-hidden />
+                    </button>
+                  )}
+                </div>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <CampoTexto etiqueta="Inicio" type="datetime-local" error={errors.fechas?.[i]?.inicio?.message} {...register(`fechas.${i}.inicio`)} />
+                  <CampoTexto etiqueta="Fin" type="datetime-local" error={errors.fechas?.[i]?.fin?.message} {...register(`fechas.${i}.fin`)} />
+                </div>
+                {i === 0 && (marca('fechas.0.inicio') ?? marca('fechas.0.fin'))}
+              </div>
+            ))}
+            {editando && fechas.fields.length === 0 && (
+              <p className="text-[13px] text-texto-secundario">No hay sesiones próximas para editar. Las que están en vivo, finalizadas o canceladas no se pueden modificar.</p>
+            )}
+            {!editando && (
+              <>
+                <p className="text-[13px] text-texto-secundario">Puedes añadir una o varias sesiones.</p>
+                <button type="button" onClick={() => fechas.append({ inicio: '', fin: '' })} className="flex h-8 items-center self-start px-4 text-sm text-primario">
+                  + Añadir otra fecha
+                </button>
+              </>
+            )}
+          </fieldset>
+
+          <CampoTexto etiqueta="Cupo (opcional)" inputMode="numeric" placeholder="Ej. 20" error={errors.cupo?.message} className={camposVoz.includes('cupo') ? 'ring-2 ring-primario rounded-control' : ''} {...registrar('cupo')} />
+          <CampoTexto etiqueta="Contacto (opcional)" placeholder="Correo, teléfono o red del organizador" className={camposVoz.includes('contacto') ? 'ring-2 ring-primario rounded-control' : ''} {...registrar('contacto')} />
+          <CampoTexto etiqueta="Enlace (opcional)" type="url" placeholder="https://" error={errors.enlace_externo?.message} className={camposVoz.includes('enlace_externo') ? 'ring-2 ring-primario rounded-control' : ''} {...registrar('enlace_externo')} />
+          <CampoTexto
+            etiqueta={editando && evento?.imagen ? 'Cambiar imagen (opcional)' : 'Imagen (opcional)'}
+            type="file"
+            accept="image/jpeg,image/png"
+            error={errorImagen}
+            onChange={(e) => elegirImagen(e.target.files?.[0])}
+            className="[&_input]:py-3 [&_input]:file:mr-3 [&_input]:file:font-semibold [&_input]:file:text-primario"
+          />
+          {/* CREATE-1: el afiche adjunto se usa para prellenar y queda como imagen del evento (D6). */}
+          {!editando && (
+            <div className="flex flex-col gap-3">
+              <PrellenarAfiche archivo={imagen} onSugerencias={aplicarSugerencias} />
+              {avisosIA.length > 0 && (
+                <ul aria-label="Avisos del afiche" className="flex flex-col gap-1 text-[13px] text-texto-secundario">
+                  {avisosIA.map((aviso) => (
+                    <li key={aviso}>{aviso}</li>
+                  ))}
+                </ul>
+              )}
+              {Object.keys(pendientes).length > 0 && (
+                <div className="flex flex-col gap-2 rounded-control border border-borde p-3">
+                  <p className="text-[13px] font-semibold">El afiche sugiere otros valores para campos que ya completaste:</p>
+                  {(Object.entries(pendientes) as [RutaAfiche, Sugerencia][]).map(([ruta, sugerencia]) => (
+                    <div key={ruta} className="flex items-center justify-between gap-3 text-[13px]">
+                      <span className="min-w-0 break-words">
+                        {ETIQUETAS_AFICHE[ruta]}: «{ruta === 'ubicacion' ? (ubicaciones.data?.find((u) => String(u.id) === sugerencia.valor)?.nombre ?? sugerencia.valor) : sugerencia.valor}»
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          usarSugerencia(ruta, sugerencia)
+                          setPendientes(({ [ruta]: _usada, ...resto }) => resto)
+                        }}
+                        aria-label={`Usar sugerencia para ${ETIQUETAS_AFICHE[ruta]}`}
+                        className="shrink-0 font-semibold text-primario"
+                      >
+                        Usar sugerencia
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          <div className="flex flex-col gap-2">
+            <CampoTexto
+              etiqueta={editando && videoActual ? 'Cambiar video (opcional)' : 'Video corto (opcional)'}
+              type="file"
+              accept="video/mp4,video/webm"
+              error={errorVideo}
+              onChange={(e) => elegirVideo(e.target.files?.[0])}
+              disabled={progresoVideo !== undefined}
+              className="[&_input]:py-3 [&_input]:file:mr-3 [&_input]:file:font-semibold [&_input]:file:text-primario"
+            />
+            {!errorVideo && (
+              <p className="text-[13px] text-texto-secundario">
+                {validandoVideo
+                  ? 'Revisando el video…'
+                  : 'MP4 o WebM, hasta 60 segundos y 50 MB. Lo analizaremos para sugerirte una categoría; podrás verla al editar el evento.'}
+              </p>
+            )}
+            {editando && videoActual && !video && (
+              <div className="flex items-center gap-3 text-[13px] text-texto-secundario">
+                {quitarVideo ? (
+                  <>
+                    <span>El video se quitará al guardar.</span>
+                    <button type="button" onClick={() => setQuitarVideo(false)} className="font-semibold text-primario">
+                      Deshacer
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" onClick={() => setQuitarVideo(true)} className="flex items-center gap-1 font-semibold text-primario">
+                    <Trash2 size={14} aria-hidden />
+                    Quitar video
+                  </button>
+                )}
+              </div>
+            )}
+            {progresoVideo !== undefined && (
+              <div className="flex flex-col gap-1">
+                <div
+                  role="progressbar"
+                  aria-label="Subiendo video"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progresoVideo}
+                  className="h-2 overflow-hidden rounded-pildora bg-fondo"
+                >
+                  <div className="h-full bg-accion transition-[width]" style={{ width: `${progresoVideo}%` }} />
+                </div>
+                <p className="text-[13px] text-texto-secundario">Subiendo video… {progresoVideo} %</p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {errores.length > 0 && (
+          <ul role="alert" className="flex flex-col gap-1 text-[13px] text-primario">
+            {errores.map((m) => (
+              <li key={m}>{m}</li>
+            ))}
+          </ul>
+        )}
+
+        <hr className="border-borde" />
+        {/* Desktop (34:161): «Crear evento» y luego «Cancelar», con íconos. Mobile (34:17): al revés, sin íconos y de 44 px. */}
+        <div className="flex flex-col-reverse gap-2 md:flex-col">
+          <AccionModal
+            type="submit"
+            variante="principal"
+            disabled={!formState.isValid || Boolean(errorImagen) || Boolean(errorVideo) || validandoVideo || formState.isSubmitting}
+            icono={<CalendarPlus size={20} className="hidden md:block" />}
+            className="h-11 gap-0 md:h-13 md:gap-4"
+          >
+            {editando ? 'Guardar cambios' : 'Crear evento'}
+          </AccionModal>
+          <AccionModal onClick={onCerrar} icono={<CalendarX size={20} className="hidden md:block" />} className="h-11 gap-0 md:h-13 md:gap-4">
+            Cancelar
+          </AccionModal>
+        </div>
+      </form>
+    </Modal>
+  )
+}
