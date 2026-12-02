@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { ArrowLeft, DoorOpen, ExternalLink, Flag, MapPin, Maximize2, MessageCircle, User, Users } from 'lucide-react'
 import { useEvento } from '../../api/queries'
 import { EstadoBadge } from '../../components/EstadoBadge'
+import { ReproductorVideo } from '../../components/VideoEvento'
 import { Modal } from '../../components/Modal'
 import { Sesiones } from '../../components/Sesiones'
 import { ReportarEvento } from './ReportarEvento'
@@ -98,6 +99,12 @@ export function EventoPage() {
                 {unaFecha && unaFecha.estado !== 'finalizada' && <EstadoBadge estado={unaFecha.estado} />}
               </div>
               <p className="text-base leading-[1.6] whitespace-pre-line text-texto-secundario">{evento.descripcion}</p>
+              {/* MEDIA-1 · CA-1: video corto del evento. La sugerencia de categoría (MEDIA-2) solo la ve el creador al editar. */}
+              {evento.video && (
+                <section aria-label="Video del evento">
+                  <ReproductorVideo video={evento.video} titulo={evento.nombre} />
+                </section>
+              )}
             </div>
           </article>
 

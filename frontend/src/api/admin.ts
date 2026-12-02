@@ -20,6 +20,14 @@ export function useCasos(estado?: EstadoCaso) {
   })
 }
 
+// MOD-2: retenciones automáticas abiertas sobre CasoReporte (sin Reporte ficticio).
+export function useRetenciones() {
+  return useQuery({
+    queryKey: ['admin', 'retenciones'],
+    queryFn: () => datos(api.GET('/api/moderacion/casos/')),
+  })
+}
+
 // ADMIN-1: todos los eventos, incluidos los ocultos.
 export function useEventosAdmin(oculto?: boolean) {
   return useQuery({
@@ -43,5 +51,10 @@ export function useRegistro() {
 /** Tras moderar, todo lo que ve la comunidad puede cambiar (RNF-005). */
 export function useRefrescar() {
   const cliente = useQueryClient()
-  return () => Promise.all(['admin', 'eventos', 'mapa', 'evento', 'mis-eventos', 'categorias'].map((clave) => cliente.invalidateQueries({ queryKey: [clave] })))
+  return () =>
+    Promise.all(
+      ['admin', 'eventos', 'mapa', 'evento', 'mis-eventos', 'categorias'].map((clave) =>
+        cliente.invalidateQueries({ queryKey: [clave] }),
+      ),
+    )
 }

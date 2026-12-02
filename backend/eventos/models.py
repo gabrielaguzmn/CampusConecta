@@ -15,6 +15,14 @@ CANCELADA = "cancelada"
 ESTADOS = [(PROXIMA, "Próxima"), (EN_VIVO, "En vivo"), (FINALIZADA, "Finalizada"), (CANCELADA, "Cancelada")]
 
 TAMANO_MAXIMO_IMAGEN = 5 * 1024 * 1024  # G-07: 5 MB
+IMAGEN_APROBADA = "aprobada"
+IMAGEN_PENDIENTE = "pendiente"
+IMAGEN_RETENIDA = "retenida"
+ESTADOS_VERIFICACION_IMAGEN = [
+    (IMAGEN_APROBADA, "Aprobada"),
+    (IMAGEN_PENDIENTE, "Pendiente"),
+    (IMAGEN_RETENIDA, "Retenida"),
+]
 
 
 def validar_tamano_imagen(archivo):
@@ -80,7 +88,11 @@ class EventoQuerySet(models.QuerySet):
         fechas = Fecha.objects.con_estado(ahora).filter(
             evento=OuterRef("pk"), oculta=False, estado_calculado__in=[estado] if estado else [PROXIMA, EN_VIVO]
         )
-        return self.filter(oculto=False, creador__is_active=True).filter(Exists(fechas))
+        return self.filter(
+            oculto=False,
+            creador__is_active=True,
+            verificacion_imagen=IMAGEN_APROBADA,
+        ).filter(Exists(fechas))
 
 
 class EventoManager(models.Manager.from_queryset(EventoQuerySet)):
@@ -106,6 +118,10 @@ class Evento(models.Model):
         blank=True,
         validators=[FileExtensionValidator(["jpg", "jpeg", "png"]), validar_tamano_imagen],
     )
+    verificacion_imagen = models.CharField(
+        max_length=10, choices=ESTADOS_VERIFICACION_IMAGEN, default=IMAGEN_APROBADA
+    )
+    imagen_huella = models.CharField(max_length=64, blank=True, default="")
     enlace_externo = models.URLField(blank=True, validators=[URLValidator(schemes=["http", "https"])])
     contacto = models.TextField(blank=True)
     # RF-032: ocultamiento por moderación, con su motivo (G-21: una norma más un texto opcional).

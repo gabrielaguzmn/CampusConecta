@@ -34,7 +34,19 @@ function iniciar(vigentes: unknown[], extra: Respuestas = {}, historial: unknown
 }
 const cuerpoDe = async (peticiones: Request[], metodo: string, ruta: string) => {
   const peticion = peticiones.find((p) => p.method === metodo && new URL(p.url).pathname === ruta)
-  return peticion && (peticion.headers.get('Content-Type')?.includes('json') ? peticion.json() : true)
+  if (!peticion) return undefined
+  if (peticion.headers.get('Content-Type')?.includes('multipart/form-data')) {
+    const form = await peticion.formData()
+    const cuerpo: Record<string, unknown> = {}
+    for (const [campo, valor] of form.entries()) {
+      if (campo === 'fechas') cuerpo[campo] = JSON.parse(String(valor))
+      else if (campo === 'cupo') cuerpo[campo] = valor === '' ? null : Number(valor)
+      else if (typeof valor === 'string') cuerpo[campo] = valor
+      else cuerpo[campo] = valor
+    }
+    return cuerpo
+  }
+  return peticion.headers.get('Content-Type')?.includes('json') ? peticion.json() : true
 }
 
 async function abrirGestion(nombre: string) {
@@ -133,7 +145,6 @@ describe('PUBLICATION-1: creación y publicación de eventos', () => {
   it('criterio 4: los datos opcionales y la imagen quedan asociados al evento', async () => {
     const peticiones = iniciar([], {
       'POST /api/eventos/': () => json({ ...sencillo, id: 99 }, 201),
-      'PUT /api/eventos/99/imagen/': () => json({ ...sencillo, id: 99 }),
     })
     renderizarApp('/mis-eventos')
     const en = await completarObligatorios()
@@ -144,13 +155,14 @@ describe('PUBLICATION-1: creación y publicación de eventos', () => {
     await userEvent.upload(en.getByLabelText('Imagen (opcional)'), new File(['x'], 'foto.png', { type: 'image/png' }))
     await userEvent.click(en.getByRole('button', { name: 'Crear evento' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(await cuerpoDe(peticiones, 'POST', '/api/eventos/')).toMatchObject({
+    const cuerpoCreado = await cuerpoDe(peticiones, 'POST', '/api/eventos/')
+    expect(cuerpoCreado).toMatchObject({
       detalle_ubicacion: 'Detalle nuevo',
       cupo: 25,
       contacto: 'contacto@x.test',
       enlace_externo: 'https://example.test',
     })
-    expect(peticiones.some((p) => p.method === 'PUT' && p.url.endsWith('/api/eventos/99/imagen/'))).toBe(true)
+    expect(cuerpoCreado).toHaveProperty('imagen')
   })
 
   it('DoD: datos inválidos no se publican (fin anterior al inicio)', async () => {

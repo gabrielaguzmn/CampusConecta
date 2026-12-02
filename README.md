@@ -187,7 +187,8 @@ Arranca las dos partes, cada una en su terminal, y abre <http://localhost:5173>.
 # Terminal 1: backend (API en http://localhost:8000/api/)
 cd backend
 set -a; source .env; set +a
-.venv/bin/python manage.py runserver
+.venv/bin/python manage.py runserver #o
+.\.venv\Scripts\python.exe manage.py runserver
 
 # Terminal 2: frontend
 cd frontend
@@ -223,12 +224,26 @@ En desarrollo, Vite reenvía `/api` y `/media` al backend en `localhost:8000` (v
 |---|---|
 | Usuario normal | En **Registro** crea una cuenta con cualquier correo. No hay que confirmarlo |
 | Publicar un evento | **Mis Eventos → Crear evento**: elige categoría y ubicación y añade una o varias fechas futuras |
+| Prellenar desde afiche | En **Crear evento**, adjunta un afiche JPG o PNG y pulsa **Prellenar desde afiche** (ver [Prellenar desde afiche](#prellenar-desde-afiche-create-1)) |
 | Feed, mapa y detalle | El evento aparece en **Feed** y **Mapa**; al abrirlo ves el detalle y puedes **reportarlo** |
 | Gestionar fechas | En **Mis Eventos**, el menú de cada evento permite editar, cancelar, finalizar, extender o eliminar |
 | Administración (si creaste la cuenta administradora) | Entra con esa cuenta: aparece el módulo **Admin** (reportes, eventos, usuarios, categorías y registro de moderación) |
 | Recuperar contraseña | En **Login → ¿Olvidaste tu contraseña?**. El correo **no se envía**: aparece impreso en la terminal del backend con el enlace; ábrelo en el navegador |
 
 Todos los correos (recuperación, ocultamiento de un evento, suspensión de una cuenta) aparecen en la terminal del backend mientras `DJANGO_DEBUG=1` y `EMAIL_BACKEND` esté vacío.
+
+### Prellenar desde afiche (CREATE-1)
+
+Al crear un evento, el usuario adjunta el afiche y pulsa **Prellenar desde afiche**. El backend (`POST /api/ia/imagenes/analizar/`, app `vision`) envía la imagen a un modelo multimodal, guarda el texto leído y lo interpreta con reglas propias. El formulario recibe **sugerencias editables** de nombre, descripción, ubicación del catálogo, fecha y hora: solo se rellenan los campos vacíos y nada se inventa. Lo que el afiche no trae queda vacío y con un aviso. El afiche se guarda además como imagen del evento.
+
+- **Proveedores:** Groq (principal) y OpenRouter (respaldo), ambos gratuitos y sin tarjeta. Si el principal falla por cuota, caída, tiempo de espera o modelo retirado, se usa el respaldo. Si fallan los dos, el usuario sigue completando el formulario a mano.
+- **Caché:** la misma imagen (huella SHA-256 de sus bytes) no vuelve a consumir cuota.
+- **Límites:** 10 análisis por minuto y 30 por día por usuario.
+- **Configuración:** variables `VISION_*`, `GROQ_*` y `OPENROUTER_*` en `backend/.env` (ver `.env.example`). Las llaves solo viven en el servidor.
+
+**Probar sin llaves (modo simulado):** pon `VISION_PROVEEDORES=fake` en `backend/.env` y reinicia el backend. El adaptador `FakeAdapter` no llama a la red: con cualquier imagen JPG o PNG devuelve el texto de un afiche de ejemplo (*Festival de Jazz Univalle, 15 de noviembre de 2027, 4:00 p.m. a 6:00 p.m., Plazoleta Central*). Las pruebas automáticas usan siempre este adaptador.
+
+**Con proveedores reales:** crea las llaves en <https://console.groq.com> y <https://openrouter.ai>. Pon en `GROQ_VISION_MODEL` y `OPENROUTER_VISION_MODEL` el id de un modelo **con visión** vigente en cada consola. Sin llave o sin modelo, ese proveedor se omite.
 
 
 
@@ -265,6 +280,31 @@ Mantén `.env` y `.env.*` fuera del repositorio y usa siempre tu base local para
 
 Los comandos del backend se ejecutan dentro de `backend/` y los del frontend dentro de `frontend/`.
 
+### Pruebas del MVP3 y despliegue local
+
+Instala las dependencias multimedia del backend con `pip install -r requirements.txt`. El backend necesita
+`PyAV` y OpenCV para validar y analizar videos. Para pruebas reproducibles sin proveedores externos:
+
+```powershell
+Set-Location backend
+$env:VISION_PROVEEDORES='fake'
+python manage.py test
+
+Set-Location ..\frontend
+npm test
+npm run build
+```
+
+La clasificación real de OCR/moderación/video requiere las variables `GROQ_*` y `OPENROUTER_*` y no debe
+afirmarse probada cuando solo se utilice el adaptador `fake` o mocks. La aplicación usa PostgreSQL y
+`MEDIA_ROOT` debe apuntar a almacenamiento persistente en despliegue.
+
+### Respaldo semántico del asistente de voz
+
+El endpoint autenticado `POST /api/voice/semantic-match/` recibe `{"text":"...","page":"FEED","candidate_intents":["OPEN_FEED"]}` y devuelve una decisión `accept`, `suggest` o `none`, junto con el intent, score, margen y metadatos. Es un respaldo local: no usa un LLM ni red en producción. `GET /api/voice/semantic-health/` informa si ya se cargó el modelo.
+
+Instala PyTorch solo CPU antes de las dependencias (consulta el selector oficial de PyTorch para tu plataforma), luego ejecuta `python manage.py download_semantic_model`. El directorio `backend/semantic-model/` se ignora en Git: en despliegue debe montarse como volumen en `VOICE_SEMANTIC_MODEL_PATH`; se usa `HF_HUB_OFFLINE=1` al atender solicitudes. `VOICE_SEMANTIC_WARMUP=1` permite precargar por worker; con Gunicorn, evita `--preload` si no quieres copiar la memoria del modelo a cada worker. Evalúa con `python manage.py evaluate_intents`; la carga real del modelo y la memoria dependen del host.
+
 Con `DJANGO_DEBUG=1`, los correos no se envían: se imprimen en la terminal del backend.
 
 ---
@@ -280,6 +320,7 @@ CampusConecta/
 │   ├── cuentas/
 │   ├── eventos/
 │   ├── moderacion/
+│   ├── vision/
 │   ├── manage.py
 │   ├── requirements.txt
 │   ├── .env.example
@@ -295,5 +336,6 @@ CampusConecta/
 - `backend/cuentas/`: autenticación, usuarios y recuperación de contraseña.
 - `backend/eventos/`: eventos, ubicaciones, categorías y lógica de fechas.
 - `backend/moderacion/`: reportes, moderación y suspensión.
+- `backend/vision/`: análisis de imágenes con IA (CREATE-1): servicio común, adaptadores Groq/OpenRouter/Fake, interpretador de afiches y `POST /api/ia/imagenes/analizar/`.
 - `frontend/src/`: aplicación principal, rutas y componentes.
 - `frontend/src/lib/`: utilidades y catálogo del campus.

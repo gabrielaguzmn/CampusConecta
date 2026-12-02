@@ -1,10 +1,21 @@
+import json
+
 from django.core.validators import URLValidator
 from django.db import transaction
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from eventos.models import ESTADOS, Categoria, Evento, Fecha, Ubicacion
+from eventos.models import (
+    ESTADOS,
+    IMAGEN_APROBADA,
+    IMAGEN_PENDIENTE,
+    Categoria,
+    Evento,
+    Fecha,
+    Ubicacion,
+)
+from multimedia.serializers import VideoEventoSerializer
 
 
 class CategoriaSerializer(serializers.ModelSerializer):
@@ -50,13 +61,15 @@ class EventoSerializer(serializers.ModelSerializer):
     categoria = CategoriaSerializer()
     ubicacion = UbicacionSerializer()
     fechas = FechaSerializer(many=True)
+    # MEDIA-1: null si el evento no tiene video (CA-5).
+    video = VideoEventoSerializer(read_only=True, allow_null=True)
 
     class Meta:
         model = Evento
         fields = [
             "id", "nombre", "categoria", "descripcion", "responsable", "ubicacion", "detalle_ubicacion",
-            "cupo", "imagen", "enlace_externo", "contacto", "oculto", "norma_ocultamiento", "explicacion_ocultamiento",
-            "fechas",
+            "cupo", "imagen", "video", "verificacion_imagen", "enlace_externo", "contacto", "oculto", "norma_ocultamiento",
+            "explicacion_ocultamiento", "fechas",
         ]
 
 
@@ -73,12 +86,13 @@ class EventoPublicoSerializer(serializers.ModelSerializer):
     categoria = CategoriaSerializer()
     ubicacion = UbicacionSerializer()
     fechas = FechaPublicaSerializer(many=True)
+    video = VideoEventoSerializer(read_only=True, allow_null=True)
 
     class Meta:
         model = Evento
         fields = [
             "id", "nombre", "categoria", "descripcion", "responsable", "ubicacion", "detalle_ubicacion",
-            "cupo", "imagen", "enlace_externo", "contacto", "fechas",
+            "cupo", "imagen", "video", "enlace_externo", "contacto", "fechas",
         ]
 
 
@@ -142,20 +156,52 @@ def validar_categoria_activa(categoria):
 
 
 class EventoCreacionSerializer(serializers.ModelSerializer):
-    """PUBLICATION-1: RF-008 (obligatorios) y RF-010 (opcionales). La imagen se sube aparte."""
+    """PUBLICATION-1 y MOD-1: los datos y la imagen se reciben antes de hacer visible el evento."""
 
     fechas = FechaEntradaSerializer(many=True, allow_empty=False)
     enlace_externo = campo_enlace_externo()
+    imagen = serializers.ImageField(required=False, write_only=True)
+    # MEDIA-1 y MEDIA-2: video subido antes de publicar con POST /api/videos/; el evento lo toma ya analizado.
+    video = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        write_only=True,
+        help_text="Id del video subido con POST /api/videos/ (opcional).",
+    )
 
     class Meta:
         model = Evento
         fields = [
             "nombre", "categoria", "descripcion", "responsable", "ubicacion", "detalle_ubicacion",
-            "cupo", "enlace_externo", "contacto", "fechas",
+            "cupo", "enlace_externo", "contacto", "fechas", "imagen", "video",
         ]
+
+    def to_internal_value(self, data):
+        fechas = data.get("fechas")
+        if isinstance(fechas, str):
+            try:
+                normalizado = {clave: data.get(clave) for clave in data.keys()}
+                normalizado["fechas"] = json.loads(fechas)
+            except (TypeError, ValueError):
+                raise serializers.ValidationError({"fechas": "El formato de fechas no es válido."})
+            data = normalizado
+        return super().to_internal_value(data)
 
     def validate_categoria(self, categoria):
         return validar_categoria_activa(categoria)
+
+    def validate_imagen(self, imagen):
+        return validar_imagen(imagen)
+
+    def validate_video(self, video_id):
+        if video_id is None:
+            return None
+        from multimedia.servicios import videos_previos_de
+
+        video = videos_previos_de(self.context["request"].user).filter(pk=video_id).first()
+        if video is None:
+            raise serializers.ValidationError("El video no existe o ya pertenece a otro evento. Vuelve a subirlo.")
+        return video
 
     def validate_fechas(self, fechas):
         vistas = []
@@ -168,8 +214,18 @@ class EventoCreacionSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def create(self, datos):
         fechas = datos.pop("fechas")
-        evento = Evento.objects.create(**datos)
+        video = datos.pop("video", None)
+        imagen = datos.pop("imagen", None)
+        evento = Evento.objects.create(
+            **datos,
+            imagen=imagen,
+            verificacion_imagen=IMAGEN_PENDIENTE if imagen else IMAGEN_APROBADA,
+        )
         Fecha.objects.bulk_create(Fecha(evento=evento, **fecha) for fecha in fechas)
+        if video is not None:
+            from multimedia.servicios import asociar_video
+
+            asociar_video(video, evento)
         return evento
 
 
@@ -177,18 +233,22 @@ class EventoEdicionSerializer(serializers.ModelSerializer):
     """G-30: los datos del evento se editan mientras no pase al historial."""
 
     enlace_externo = campo_enlace_externo()
+    imagen = serializers.ImageField(required=False, write_only=True)
 
     class Meta:
         model = Evento
         fields = [
             "nombre", "categoria", "descripcion", "responsable", "ubicacion", "detalle_ubicacion",
-            "cupo", "enlace_externo", "contacto",
+            "cupo", "enlace_externo", "contacto", "imagen",
         ]
 
     def validate_categoria(self, categoria):
         if categoria != self.instance.categoria:
             validar_categoria_activa(categoria)
         return categoria
+
+    def validate_imagen(self, imagen):
+        return validar_imagen(imagen)
 
 
 class FechaEdicionSerializer(serializers.Serializer):
@@ -226,9 +286,20 @@ class ImagenSerializer(serializers.Serializer):
     imagen = serializers.ImageField()
 
     def validate_imagen(self, imagen):
-        # G-07: JPG o PNG reales, de 5 MB como máximo.
-        for validador in Evento._meta.get_field("imagen").validators:
-            validador(imagen)
-        if getattr(imagen, "image", None) is None or imagen.image.format not in ("JPEG", "PNG"):
-            raise serializers.ValidationError("La imagen debe ser JPG o PNG.")
-        return imagen
+        return validar_imagen(imagen)
+
+
+def validar_imagen(imagen):
+    # G-07 y MOD-1: validar formato real y tamaño en el servidor antes del proveedor.
+    for validador in Evento._meta.get_field("imagen").validators:
+        validador(imagen)
+    if getattr(imagen, "image", None) is None or imagen.image.format not in ("JPEG", "PNG"):
+        raise serializers.ValidationError("La imagen debe ser JPG o PNG.")
+    return imagen
+
+
+class VerificacionPendienteSerializer(serializers.Serializer):
+    detail = serializers.CharField()
+    evento_id = serializers.IntegerField()
+    verificacion_imagen = serializers.ChoiceField(choices=["pendiente", "retenida"])
+    puede_reintentar = serializers.BooleanField()

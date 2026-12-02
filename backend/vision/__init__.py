@@ -1,0 +1,1 @@
+"""Servicios de visión computacional integrados al monolito Django."""
