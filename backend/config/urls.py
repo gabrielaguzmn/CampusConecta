@@ -12,6 +12,7 @@ urlpatterns = [
     path("api/", include("moderacion.urls")),
     path("api/", include("multimedia.urls")),
     path("api/voice/", include("voice_assistant.urls")),
+    path("api/vision/", include("vision.urls")),
     path("api/admin/usuarios/", include(urlpatterns_admin)),
     path(
         "api/schema/",

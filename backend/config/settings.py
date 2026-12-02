@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     "moderacion",
     "multimedia",
     "voice_assistant",
+    "vision",
 ]
 
 MIDDLEWARE = [
@@ -106,6 +107,25 @@ VIDEO = {
     # El análisis corre en un hilo del mismo proceso, sin infraestructura nueva. Las pruebas lo hacen síncrono.
     "ANALISIS_EN_HILO": True,
 }
+
+# CREATE-2: configuración central del análisis visual.
+VISION = {
+    "PROVEEDOR_PRINCIPAL": os.environ.get("VISION_PROVEEDOR_PRINCIPAL", "groq"),
+    "PROVEEDOR_RESPALDO": os.environ.get("VISION_PROVEEDOR_RESPALDO", "openrouter"),
+    "TIMEOUT_SEGUNDOS": int(os.environ.get("VISION_TIMEOUT_SEGUNDOS", "60")),
+    "MAX_REINTENTOS": int(os.environ.get("VISION_MAX_REINTENTOS", "2")),
+    "CONFIANZA_MINIMA": float(os.environ.get("VISION_CONFIANZA_MINIMA", "0.6")),
+    "MAX_BYTES": int(os.environ.get("VISION_MAX_MB", "5")) * 1024 * 1024,
+    "FORMATOS_PERMITIDOS": ("JPEG", "PNG"),
+    "LADO_MAXIMO": int(os.environ.get("VISION_LADO_MAXIMO", "640")),
+    "CALIDAD_JPEG": int(os.environ.get("VISION_CALIDAD_JPEG", "80")),
+    "CLASIFICADOR_VERSION": os.environ.get("VISION_CLASIFICADOR_VERSION", "1"),
+    "MAPEO_VERSION": os.environ.get("VISION_MAPEO_VERSION", "1"),
+}
+
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "qwen/qwen3-vl-235b-a22b-instruct")
+OPENROUTER_SITE_URL = os.environ.get("OPENROUTER_SITE_URL", "")
 
 CORS_ALLOWED_ORIGINS = lista_env("CORS_ALLOWED_ORIGINS")
 

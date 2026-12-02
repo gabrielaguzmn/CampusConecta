@@ -17,6 +17,8 @@ import { Modal } from '../../components/Modal'
 import { formatoDia, isoALocal, localAIso } from '../../lib/formato'
 // Ajusta la ruta si la carpeta del mapa se llama distinto (donde están MapaCampus.tsx y mapa.css).
 import { CampoUbicacionMapa } from '../evento/Campoubicacionmapa'
+import { analizarImagen, type ResultadoAnalisisImagen } from '../../api/vision'
+import { SugerenciaImagen } from '../../components/SugerenciaImagen'
 
 type Evento = components['schemas']['Evento']
 
@@ -78,6 +80,9 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
   const ubicaciones = useUbicaciones()
   const [imagen, setImagen] = useState<File>()
   const [errorImagen, setErrorImagen] = useState<string>()
+  const [analizandoImagen, setAnalizandoImagen] = useState(false)
+  const [sugerenciaImagen, setSugerenciaImagen] = useState<ResultadoAnalisisImagen>()
+  const eleccionImagen = useRef(0)
   // MEDIA-1 · video corto opcional: se valida al elegirlo y se sube después de guardar el evento, con su progreso.
   // Al editar también se puede quitar (CA-3); se quita al guardar, como los demás cambios.
   const [video, setVideo] = useState<File>()
@@ -122,15 +127,25 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     fechas.remove(indice)
   }
 
-  function elegirImagen(archivo?: File) {
+  async function elegirImagen(archivo?: File) {
+    const eleccion = ++eleccionImagen.current
     setErrorImagen(undefined)
     setImagen(undefined)
+    setSugerenciaImagen(undefined)
+    setAnalizandoImagen(false)
     if (!archivo) return
     if (!TIPOS_IMAGEN.includes(archivo.type) || archivo.size > MAX_IMAGEN) {
       setErrorImagen('La imagen debe ser JPG o PNG de 5 MB como máximo.')
       return
     }
     setImagen(archivo)
+    setAnalizandoImagen(true)
+    const resultado = await analizarImagen(archivo)
+    if (eleccion !== eleccionImagen.current) return
+    setAnalizandoImagen(false)
+    if (resultado.data) setSugerenciaImagen(resultado.data)
+    // Los fallos del proveedor no bloquean el formulario ni sustituyen la selección manual.
+    if (resultado.error) setSugerenciaImagen(undefined)
   }
 
   async function subirImagen(id: number) {
@@ -261,6 +276,16 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
               </option>
             ))}
           </CampoSeleccion>
+          {(analizandoImagen || sugerenciaImagen) && (
+            <SugerenciaImagen
+              resultado={sugerenciaImagen}
+              procesando={analizandoImagen}
+              categoriasActivas={categorias.data ?? []}
+              categoriaElegida={watch('categoria')}
+              onUsar={(id) => setValue('categoria', String(id), { shouldValidate: true, shouldDirty: true })}
+              onIgnorar={() => setSugerenciaImagen(undefined)}
+            />
+          )}
           {/* MEDIA-2: sugerencia de categoría a partir del video ya guardado; se acepta o se ignora (CA-3). */}
           {editando && videoActual && !video && !quitarVideo && (
             <SugerenciaVideo

@@ -990,9 +990,9 @@ paths:
     get:
       operationId: eventos_video_retrieve
       description: |-
-        MEDIA-2: estado del análisis del video y categoría sugerida. El frontend lo consulta cada pocos
-        segundos mientras el estado es `pendiente` o `procesando`. Misma visibilidad que el detalle del evento
-        (para el creador, también sus eventos ocultos); 404 si no es visible o no tiene video.
+        MVP3 · video del evento: estado de la clasificación del tipo de actividad. El frontend lo consulta cada
+        pocos segundos mientras el estado es `pendiente` o `procesando`. Misma visibilidad que el detalle del
+        evento (para el creador, también sus eventos ocultos); 404 si no es visible o no tiene video.
       parameters:
       - in: path
         name: id
@@ -1013,11 +1013,10 @@ paths:
     put:
       operationId: eventos_video_update
       description: |-
-        MEDIA-1: video corto opcional del evento (MP4 o WebM, 50 MB y 60 segundos como máximo; límites
-        provisionales). Solo el creador. Guarda el archivo y responde de inmediato con el video en estado
-        `pendiente`; el análisis de la categoría de actividad (MEDIA-2) corre en segundo plano y no bloquea la
-        publicación. Si ya había un video, lo reemplaza, descarta la sugerencia anterior y analiza el nuevo. Si el
-        archivo no cumple los límites responde 400 con { "video": ["mensaje"] }.
+        MVP3 · video corto opcional del evento: MP4, WebM o MOV, 50 MB y 60 segundos como máximo. Solo el creador.
+        Guarda el archivo y responde de inmediato con el video en estado `pendiente`; la clasificación del tipo
+        de actividad corre en segundo plano y no bloquea la publicación. Si ya había un video, lo reemplaza y
+        reinicia la clasificación. Si el archivo no cumple los límites responde 400 con { "video": ["mensaje"] }.
       parameters:
       - in: path
         name: id
@@ -1043,7 +1042,7 @@ paths:
           description: ''
     delete:
       operationId: eventos_video_destroy
-      description: 'MEDIA-1: quitar el video del evento (y su sugerencia). Solo el creador.'
+      description: 'MVP3: quitar el video del evento. Solo el creador.'
       parameters:
       - in: path
         name: id
@@ -1261,6 +1260,26 @@ paths:
                 items:
                   $ref: '#/components/schemas/Ubicacion'
           description: ''
+  /api/vision/analizar-imagen/:
+    post:
+      operationId: vision_analizar_imagen_create
+      tags:
+      - vision
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/AnalisisImagenRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
   /api/voice/semantic-health/:
     get:
       operationId: voice_semantic_health_retrieve
@@ -1295,6 +1314,18 @@ paths:
           description: No response body
 components:
   schemas:
+    AnalisisImagenRequest:
+      type: object
+      properties:
+        imagen:
+          type: string
+          format: binary
+        image:
+          type: string
+          format: binary
+        file:
+          type: string
+          format: binary
     CandidateIntentsEnum:
       enum:
       - OPEN_MAP
@@ -2194,8 +2225,8 @@ components:
       - nombre
     VideoEvento:
       type: object
-      description: 'MEDIA-1 y MEDIA-2: video del evento y categoría que sugiere
-        su análisis.'
+      description: 'MVP3: video del evento y resultado de la clasificación del tipo
+        de actividad.'
       properties:
         url:
           type: string
@@ -2205,23 +2236,22 @@ components:
           allOf:
           - $ref: '#/components/schemas/EstadoVideoEnum'
           readOnly: true
-        categoria_sugerida:
-          allOf:
-          - $ref: '#/components/schemas/Categoria'
+        tipo_actividad:
+          type: string
           nullable: true
+          description: Nombre legible del tipo de actividad (p. ej. «Taller»). Es
+            null mientras el estado no sea `listo` y también si la clasificación no
+            fue concluyente.
           readOnly: true
-          description: Categoría activa del catálogo que sugiere el análisis del video (p. ej. «Taller»). Es
-            null mientras el estado no sea `listo` y también si el análisis no fue concluyente. Nunca se asigna
-            sola al evento (MEDIA-2).
         confianza:
           type: number
           format: double
           readOnly: true
           nullable: true
       required:
-      - categoria_sugerida
       - confianza
       - estado
+      - tipo_actividad
       - url
     VideoRequest:
       type: object

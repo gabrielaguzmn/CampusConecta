@@ -597,21 +597,20 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * @description MEDIA-2: estado del análisis del video y categoría sugerida. El frontend lo consulta cada pocos
-         *     segundos mientras el estado es `pendiente` o `procesando`. Misma visibilidad que el detalle del evento
-         *     (para el creador, también sus eventos ocultos); 404 si no es visible o no tiene video.
+         * @description MVP3 · video del evento: estado de la clasificación del tipo de actividad. El frontend lo consulta cada
+         *     pocos segundos mientras el estado es `pendiente` o `procesando`. Misma visibilidad que el detalle del
+         *     evento (para el creador, también sus eventos ocultos); 404 si no es visible o no tiene video.
          */
         get: operations["eventos_video_retrieve"];
         /**
-         * @description MEDIA-1: video corto opcional del evento (MP4 o WebM, 50 MB y 60 segundos como máximo; límites
-         *     provisionales). Solo el creador. Guarda el archivo y responde de inmediato con el video en estado
-         *     `pendiente`; el análisis (MEDIA-2) corre en segundo plano y no bloquea la publicación. Si ya había un
-         *     video, lo reemplaza, descarta la sugerencia anterior y analiza el nuevo. Si el archivo no cumple los
-         *     límites responde 400 con { "video": ["mensaje"] }.
+         * @description MVP3 · video corto opcional del evento: MP4, WebM o MOV, 50 MB y 60 segundos como máximo. Solo el creador.
+         *     Guarda el archivo y responde de inmediato con el video en estado `pendiente`; la clasificación del tipo
+         *     de actividad corre en segundo plano y no bloquea la publicación. Si ya había un video, lo reemplaza y
+         *     reinicia la clasificación. Si el archivo no cumple los límites responde 400 con { "video": ["mensaje"] }.
          */
         put: operations["eventos_video_update"];
         post?: never;
-        /** @description MEDIA-1: quitar el video del evento (y su sugerencia). Solo el creador. */
+        /** @description MVP3: quitar el video del evento. Solo el creador. */
         delete: operations["eventos_video_destroy"];
         options?: never;
         head?: never;
@@ -758,10 +757,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/vision/analizar-imagen/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["vision_analizar_imagen_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/semantic-health/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["voice_semantic_health_retrieve"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/semantic-match/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["voice_semantic_match_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AnalisisImagenRequest: {
+            /** Format: binary */
+            imagen?: string;
+            /** Format: binary */
+            image?: string;
+            /** Format: binary */
+            file?: string;
+        };
+        /**
+         * @description * `OPEN_MAP` - OPEN_MAP
+         *     * `OPEN_FEED` - OPEN_FEED
+         *     * `OPEN_MY_EVENTS` - OPEN_MY_EVENTS
+         *     * `CREATE_EVENT` - CREATE_EVENT
+         * @enum {string}
+         */
+        CandidateIntentsEnum: "OPEN_MAP" | "OPEN_FEED" | "OPEN_MY_EVENTS" | "CREATE_EVENT";
         /** @description ADMIN-2 · criterio 1: un caso por evento con todos sus reportes. */
         Caso: {
             readonly id: number;
@@ -947,6 +1010,14 @@ export interface components {
         NormaEnum: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
         /** @enum {unknown} */
         NullEnum: null;
+        /**
+         * @description * `MAP` - MAP
+         *     * `FEED` - FEED
+         *     * `MY_EVENTS` - MY_EVENTS
+         *     * `CREATE_EVENT` - CREATE_EVENT
+         * @enum {string}
+         */
+        PageEnum: "MAP" | "FEED" | "MY_EVENTS" | "CREATE_EVENT";
         /** @description ADMIN-2 · criterios 2 y 3. Al pasar a "revisado" se decide si el evento se oculta; si se oculta, con su motivo. */
         PatchedCasoActualizacionRequest: {
             estado?: components["schemas"]["EstadoCasoEnum"];
@@ -1017,6 +1088,11 @@ export interface components {
         ReporteEntradaRequest: {
             causa: components["schemas"]["NormaEnum"];
             detalles?: string;
+        };
+        SemanticMatchRequest: {
+            text: string;
+            page: components["schemas"]["PageEnum"];
+            candidate_intents?: components["schemas"]["CandidateIntentsEnum"][];
         };
         SolicitudRecuperacionRequest: {
             /** Format: email */
@@ -1094,13 +1170,13 @@ export interface components {
             /** Format: email */
             email: string;
         };
-        /** @description MEDIA-1 y MEDIA-2: video del evento y categoría que sugiere su análisis. */
+        /** @description MVP3: video del evento y resultado de la clasificación del tipo de actividad. */
         VideoEvento: {
             /** Format: uri */
             readonly url: string;
             readonly estado: components["schemas"]["EstadoVideoEnum"];
-            /** @description Categoría activa del catálogo que sugiere el análisis del video. Es null mientras el estado no sea `listo` y también si el análisis no fue concluyente. Nunca se asigna sola al evento (MEDIA-2). */
-            readonly categoria_sugerida: components["schemas"]["Categoria"] | null;
+            /** @description Nombre legible del tipo de actividad (p. ej. «Taller»). Es null mientras el estado no sea `listo` y también si la clasificación no fue concluyente. */
+            readonly tipo_actividad: string | null;
             /** Format: double */
             readonly confianza: number | null;
         };
@@ -2297,6 +2373,73 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Ubicacion"][];
                 };
+            };
+        };
+    };
+    vision_analizar_imagen_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "multipart/form-data": components["schemas"]["AnalisisImagenRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    voice_semantic_health_retrieve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No response body */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    voice_semantic_match_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SemanticMatchRequest"];
+                "application/x-www-form-urlencoded": components["schemas"]["SemanticMatchRequest"];
+                "multipart/form-data": components["schemas"]["SemanticMatchRequest"];
+            };
+        };
+        responses: {
+            /** @description No response body */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
