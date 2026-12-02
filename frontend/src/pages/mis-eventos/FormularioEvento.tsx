@@ -349,7 +349,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
       mensajes = ['El evento ya se publicó, pero falta un archivo. Corrígelo y vuelve a intentarlo, o cierra y agrégalo luego desde «Editar».', ...mensajes]
     }
     if (mensajes.length) setErrores(mensajes)
-    else if (!evento) setMensajeVerificacion('Evento publicado correctamente.')
+    else if (!evento) onCerrar()
     else onCerrar()
   }
 

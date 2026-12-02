@@ -4,9 +4,8 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-    initial = True
-
     dependencies = [
+        ("vision", "0001_analisis_ia"),
         ("eventos", "0007_evento_eliminado_fecha_eliminado"),
     ]
 

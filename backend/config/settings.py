@@ -131,6 +131,9 @@ VISION.update({
     "CLASIFICADOR_VERSION": os.environ.get("VISION_CLASIFICADOR_VERSION", "1"),
     "MAPEO_VERSION": os.environ.get("VISION_MAPEO_VERSION", "1"),
 })
+VISION_MAX_PIXELES = int(os.environ.get("VISION_MAX_PIXELES", "25000000"))
+VISION_THROTTLE_MINUTE = int(os.environ.get("VISION_THROTTLE_MINUTE", "10"))
+VISION_THROTTLE_DAY = int(os.environ.get("VISION_THROTTLE_DAY", "30"))
 
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "qwen/qwen3-vl-235b-a22b-instruct")

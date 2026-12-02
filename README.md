@@ -280,6 +280,25 @@ Mantén `.env` y `.env.*` fuera del repositorio y usa siempre tu base local para
 
 Los comandos del backend se ejecutan dentro de `backend/` y los del frontend dentro de `frontend/`.
 
+### Pruebas del MVP3 y despliegue local
+
+Instala las dependencias multimedia del backend con `pip install -r requirements.txt`. El backend necesita
+`PyAV` y OpenCV para validar y analizar videos. Para pruebas reproducibles sin proveedores externos:
+
+```powershell
+Set-Location backend
+$env:VISION_PROVEEDORES='fake'
+python manage.py test
+
+Set-Location ..\frontend
+npm test
+npm run build
+```
+
+La clasificación real de OCR/moderación/video requiere las variables `GROQ_*` y `OPENROUTER_*` y no debe
+afirmarse probada cuando solo se utilice el adaptador `fake` o mocks. La aplicación usa PostgreSQL y
+`MEDIA_ROOT` debe apuntar a almacenamiento persistente en despliegue.
+
 ### Respaldo semántico del asistente de voz
 
 El endpoint autenticado `POST /api/voice/semantic-match/` recibe `{"text":"...","page":"FEED","candidate_intents":["OPEN_FEED"]}` y devuelve una decisión `accept`, `suggest` o `none`, junto con el intent, score, margen y metadatos. Es un respaldo local: no usa un LLM ni red en producción. `GET /api/voice/semantic-health/` informa si ya se cargó el modelo.

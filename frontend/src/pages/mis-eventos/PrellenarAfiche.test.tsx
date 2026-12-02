@@ -102,7 +102,6 @@ describe('CREATE-1: prellenar desde afiche', () => {
     const peticiones = iniciar({
       [RUTA]: () => json({ huella: 'h', desde_cache: true, ocr: { campos } }),
       'POST /api/eventos/': () => json({ id: 99 }, 201),
-      'PUT /api/eventos/99/imagen/': () => json({ id: 99 }),
     })
     const en = await abrirFormulario()
     await adjuntar(en)
@@ -117,9 +116,12 @@ describe('CREATE-1: prellenar desde afiche', () => {
     await userEvent.click(en.getByRole('button', { name: 'Crear evento' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     const publicacion = peticiones.find((p) => p.method === 'POST' && p.url.endsWith('/api/eventos/'))!
-    expect(await publicacion.json()).toMatchObject({ nombre: 'Festival de jazz 2027', ubicacion: 8, descripcion: 'Descripción propia' })
+    const form = await publicacion.formData()
+    expect(form.get('nombre')).toBe('Festival de jazz 2027')
+    expect(form.get('ubicacion')).toBe('8')
+    expect(form.get('descripcion')).toBe('Descripción propia')
     // D6: el afiche queda como imagen del evento, sin pedir una segunda carga.
-    expect(peticiones.some((p) => p.method === 'PUT' && p.url.endsWith('/api/eventos/99/imagen/'))).toBe(true)
+    expect(form.get('imagen')).toBeTruthy()
   })
 
   it('no sobrescribe lo ya escrito: pide confirmación', async () => {

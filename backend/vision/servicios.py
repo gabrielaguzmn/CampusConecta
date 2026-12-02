@@ -21,6 +21,10 @@ NIVELES = ("UNKNOWN", "VERY_UNLIKELY", "UNLIKELY", "POSSIBLE", "LIKELY", "VERY_L
 _CATEGORIAS_MODERACION = ("adult", "spoof", "medical", "violence", "racy")
 
 
+class ImagenInvalida(Exception):
+    pass
+
+
 def analizar_moderacion(archivo):
     """Flujo de moderación existente, conservado junto a la sugerencia de categoría."""
     contenido = procesar_imagen(archivo)
@@ -59,9 +63,9 @@ def huella_sha256(contenido):
 
 def procesar_imagen(archivo):
     if archivo.size == 0:
-        raise ValidationError({"imagen": ["El archivo está vacío."]})
+        raise ImagenInvalida("El archivo está vacío.")
     if archivo.size > settings.VISION["MAX_BYTES"]:
-        raise ValidationError({"imagen": [f"La imagen debe pesar {settings.VISION['MAX_BYTES'] // 1024 // 1024} MB como máximo."]})
+        raise ImagenInvalida(f"La imagen debe pesar {settings.VISION['MAX_BYTES'] // 1024 // 1024} MB como máximo.")
     archivo.seek(0)
     contenido = archivo.read()
     archivo.seek(0)
@@ -69,7 +73,7 @@ def procesar_imagen(archivo):
         imagen = Image.open(io.BytesIO(contenido))
         imagen.verify()
     except Exception:
-        raise ValidationError({"imagen": ["La imagen no es válida."]})
+        raise ImagenInvalida("La imagen no es válida.")
     formato = None
     try:
         with Image.open(io.BytesIO(contenido)) as imagen_real:
@@ -77,7 +81,7 @@ def procesar_imagen(archivo):
     except Exception:
         formato = None
     if formato not in {"JPEG", "PNG"}:
-        raise ValidationError({"imagen": ["La imagen debe ser JPG, JPEG o PNG."]})
+        raise ImagenInvalida("La imagen debe ser JPG, JPEG o PNG.")
     return contenido
 
 
