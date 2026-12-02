@@ -166,7 +166,7 @@ class EventosView(APIView):
     @extend_schema(request=EventoCreacionSerializer, responses={201: EventoSerializer})
     def post(self, request):
         """PUBLICATION-1: crear y publicar un evento con una o varias fechas."""
-        serializer = EventoCreacionSerializer(data=request.data)
+        serializer = EventoCreacionSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         evento = serializer.save(creador=request.user)
         return respuesta_evento(request, evento, status.HTTP_201_CREATED)

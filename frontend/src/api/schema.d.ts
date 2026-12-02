@@ -773,6 +773,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/videos/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description MEDIA-2 · CA-2 y CA-3: sube el video al crear un evento, antes de publicarlo, para que la categoría se sugiera
+         *     mientras se llena el formulario. Responde de inmediato con el video en estado `pendiente` y lo analiza en
+         *     segundo plano. Al crear el evento se envía su `id` en el campo `video`.
+         */
+        post: operations["videos_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/videos/{id}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description MEDIA-2: estado del análisis y categoría sugerida de un video aún sin evento. Solo quien lo subió; 404 si no
+         *     existe o ya pertenece a un evento (desde ahí se consulta con GET /api/eventos/{id}/video/).
+         */
+        get: operations["videos_retrieve"];
+        put?: never;
+        post?: never;
+        /** @description Descarta un video aún sin evento: quien lo subió eligió otro o canceló la creación. */
+        delete: operations["videos_destroy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/voice/semantic-health/": {
         parameters: {
             query?: never;
@@ -919,6 +961,8 @@ export interface components {
             enlace_externo?: string;
             contacto?: string;
             fechas: components["schemas"]["FechaEntradaRequest"][];
+            /** @description Id del video subido con POST /api/videos/ (opcional). */
+            video?: number | null;
         };
         /** @description Información básica del pin (INTERACTIVITY-2 · criterio 1); el detalle completo está en GET eventos/{id}/. */
         EventoMapa: {
@@ -1175,8 +1219,21 @@ export interface components {
             /** Format: uri */
             readonly url: string;
             readonly estado: components["schemas"]["EstadoVideoEnum"];
-            /** @description Nombre legible del tipo de actividad (p. ej. «Taller»). Es null mientras el estado no sea `listo` y también si la clasificación no fue concluyente. */
-            readonly tipo_actividad: string | null;
+            readonly categoria_sugerida: components["schemas"]["Categoria"] | null;
+            /** Format: double */
+            readonly confianza: number | null;
+        };
+        /**
+         * @description MEDIA-2 · CA-2 y CA-3: video subido al crear un evento, antes de publicarlo. Su `id` se envía al crear el
+         *     evento (campo `video`) para asociarlo.
+         */
+        VideoPrevio: {
+            readonly id: number;
+            /** Format: uri */
+            readonly url: string;
+            readonly estado: components["schemas"]["EstadoVideoEnum"];
+            /** @description Categoría activa del catálogo que sugiere el análisis del video. Es null mientras el estado no sea `listo` y también si el análisis no fue concluyente. Nunca se asigna sola al evento (MEDIA-2). */
+            readonly categoria_sugerida: components["schemas"]["Categoria"] | null;
             /** Format: double */
             readonly confianza: number | null;
         };
@@ -2398,6 +2455,70 @@ export interface operations {
                         [key: string]: unknown;
                     };
                 };
+            };
+        };
+    };
+    videos_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["VideoRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoPrevio"];
+                };
+            };
+        };
+    };
+    videos_retrieve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoPrevio"];
+                };
+            };
+        };
+    };
+    videos_destroy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No response body */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -18,28 +18,44 @@ class VideoSerializer(serializers.Serializer):
 
 
 class VideoEventoSerializer(serializers.ModelSerializer):
-    """MVP3: video del evento y resultado de la clasificación del tipo de actividad."""
+    """MEDIA-1 y MEDIA-2: video del evento y categoría que sugiere su análisis."""
 
     url = serializers.SerializerMethodField()
-    tipo_actividad = serializers.SerializerMethodField()
+    # MEDIA-2 · CA-1: la sugerencia es una categoría del catálogo. En el modelo se guarda en `tipo_actividad`.
+    categoria_sugerida = serializers.SerializerMethodField()
 
     class Meta:
         model = VideoEvento
-        fields = ["url", "estado", "tipo_actividad", "confianza"]
+        fields = ["url", "estado", "categoria_sugerida", "confianza"]
         read_only_fields = fields
 
     @extend_schema_field(OpenApiTypes.URI)
     def get_url(self, video):
         return almacenamiento().url(video.archivo, self.context.get("request"))
 
+    # Se referencia el esquema «Categoria» en vez de importar CategoriaSerializer, porque eventos.serializers
+    # importa este módulo (la importación sería circular).
     @extend_schema_field(
-        serializers.CharField(
-            allow_null=True,
-            help_text="Nombre legible del tipo de actividad (p. ej. «Taller»). Es null mientras el estado no sea "
-            "`listo` y también si la clasificación no fue concluyente.",
-        )
+        {
+            "allOf": [{"$ref": "#/components/schemas/Categoria"}],
+            "nullable": True,
+            "description": "Categoría activa del catálogo que sugiere el análisis del video. Es null mientras el "
+            "estado no sea `listo` y también si el análisis no fue concluyente. Nunca se asigna sola al evento "
+            "(MEDIA-2).",
+        }
     )
-    def get_tipo_actividad(self, video):
+    def get_categoria_sugerida(self, video):
+        from eventos.serializers import CategoriaSerializer
+
         # MEDIA-2 · CA-7: una categoría desactivada nunca se muestra como sugerencia.
         categoria = video.tipo_actividad
-        return categoria.nombre if categoria is not None and categoria.activa else None
+        return CategoriaSerializer(categoria).data if categoria is not None and categoria.activa else None
+
+
+class VideoPrevioSerializer(VideoEventoSerializer):
+    """MEDIA-2 · CA-2 y CA-3: video subido al crear un evento, antes de publicarlo. Su `id` se envía al crear el
+    evento (campo `video`) para asociarlo."""
+
+    class Meta(VideoEventoSerializer.Meta):
+        fields = ["id", "url", "estado", "categoria_sugerida", "confianza"]
+        read_only_fields = fields

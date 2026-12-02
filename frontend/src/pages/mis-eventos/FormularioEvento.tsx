@@ -8,7 +8,15 @@ import { api, todosLosMensajes } from '../../api/client'
 import { AsistenteVoz, type CampoVoz } from '../../components/AsistenteVoz'
 import { useCategorias, useUbicaciones } from '../../api/queries'
 import type { components } from '../../api/schema'
-import { subirVideo, useVideoEvento, validarVideo } from '../../api/video'
+import {
+  descartarVideoPrevio,
+  subirVideo,
+  subirVideoPrevio,
+  useVideoEvento,
+  useVideoPrevio,
+  validarVideo,
+  type VideoPrevio,
+} from '../../api/video'
 import { SugerenciaVideo } from '../../components/VideoEvento'
 import { AccionModal } from '../../components/AccionModal'
 import { CampoSeleccion } from '../../components/CampoSeleccion'
@@ -86,6 +94,8 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
   // MEDIA-1 · video corto opcional: se valida al elegirlo y se sube después de guardar el evento, con su progreso.
   // Al editar también se puede quitar (CA-3); se quita al guardar, como los demás cambios.
   const [video, setVideo] = useState<File>()
+  const [videoPrevio, setVideoPrevio] = useState<VideoPrevio>()
+  const videoPrevioActual = useVideoPrevio(videoPrevio)
   const [quitarVideo, setQuitarVideo] = useState(false)
   const [errorVideo, setErrorVideo] = useState<string>()
   const [validandoVideo, setValidandoVideo] = useState(false)
@@ -167,17 +177,45 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     setErrorVideo(undefined)
     setVideo(undefined)
     setValidandoVideo(false)
+    if (videoPrevio) {
+      // Al crear, elegir otro archivo (o ninguno) descarta el que ya se había subido.
+      descartarVideoPrevio(videoPrevio.id)
+      setVideoPrevio(undefined)
+    }
     if (!archivo) return
     setValidandoVideo(true)
     const error = await validarVideo(archivo)
     // Si mientras tanto se eligió otro archivo, este resultado ya no aplica.
     if (eleccion !== eleccionVideo.current) return
     setValidandoVideo(false)
-    if (error) setErrorVideo(error)
-    else {
+    if (error) {
+      setErrorVideo(error)
+      return
+    }
+    if (editando) {
       setVideo(archivo)
       setQuitarVideo(false)
+      return
     }
+    setProgresoVideo(0)
+    const subida = await subirVideoPrevio(archivo, (porcentaje) => {
+      if (eleccion === eleccionVideo.current) setProgresoVideo(porcentaje)
+    })
+    if (eleccion !== eleccionVideo.current) {
+      if (subida.video) descartarVideoPrevio(subida.video.id)
+      return
+    }
+    setProgresoVideo(undefined)
+    if (subida.video) setVideoPrevio(subida.video)
+    else setErrorVideo(subida.errores.join(' '))
+  }
+
+  const videoSugerencia = editando ? (videoActual && !video && !quitarVideo ? videoActual : undefined) : videoPrevioActual
+
+  // Si se cancela la creación, el video ya subido se descarta (el backend también limpia los que queden).
+  function cancelar() {
+    if (videoPrevio && !idCreado) descartarVideoPrevio(videoPrevio.id)
+    onCerrar()
   }
 
   async function guardarVideo(id: number) {
@@ -209,10 +247,16 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     let mensajes: string[] = []
     if (!evento && !idCreado) {
       const { data, error } = await api.POST('/api/eventos/', {
-        body: { ...comunes, fechas: datos.fechas.map((f) => ({ inicio: localAIso(f.inicio), fin: localAIso(f.fin) })) },
+        body: {
+          ...comunes,
+          fechas: datos.fechas.map((f) => ({ inicio: localAIso(f.inicio), fin: localAIso(f.fin) })),
+          ...(videoPrevio ? { video: videoPrevio.id } : {}),
+        },
       })
       id = data?.id
       setIdCreado(id)
+      // El evento ya tomó el video: no hay que subirlo otra vez ni descartarlo.
+      if (id) setVideoPrevio(undefined)
       mensajes = todosLosMensajes(error)
     } else if (evento) {
       const { error } = await api.PATCH('/api/eventos/{id}/', { params: { path: { id: evento.id } }, body: comunes })
@@ -244,7 +288,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
   }
 
   return (
-    <Modal titulo={editando ? 'Editar evento' : 'Crear evento'} onCerrar={onCerrar} className="p-6 md:p-8">
+    <Modal titulo={editando ? 'Editar evento' : 'Crear evento'} onCerrar={cancelar} className="p-6 md:p-8">
       <form onSubmit={handleSubmit(enviar)} noValidate className="flex flex-col gap-6">
         <div className="flex flex-col gap-4">
           {!editando && (
@@ -287,9 +331,9 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
             />
           )}
           {/* MEDIA-2: sugerencia de categoría a partir del video ya guardado; se acepta o se ignora (CA-3). */}
-          {editando && videoActual && !video && !quitarVideo && (
+          {videoSugerencia && (
             <SugerenciaVideo
-              video={videoActual}
+              video={videoSugerencia}
               categoriasActivas={categorias.data ?? []}
               categoriaElegida={watch('categoria')}
               onUsar={(id) => setValue('categoria', String(id), { shouldValidate: true, shouldDirty: true })}
@@ -361,7 +405,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
             <CampoTexto
               etiqueta={editando && videoActual ? 'Cambiar video (opcional)' : 'Video corto (opcional)'}
               type="file"
-              accept="video/mp4,video/webm"
+              accept="video/mp4,video/webm,video/quicktime"
               error={errorVideo}
               onChange={(e) => elegirVideo(e.target.files?.[0])}
               disabled={progresoVideo !== undefined}
@@ -371,7 +415,9 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
               <p className="text-[13px] text-texto-secundario">
                 {validandoVideo
                   ? 'Revisando el video…'
-                  : 'MP4 o WebM, hasta 60 segundos y 50 MB. Lo analizaremos para sugerirte una categoría; podrás verla al editar el evento.'}
+                  : editando
+                    ? 'MP4, WebM o MOV, hasta 60 segundos y 50 MB. Al guardar lo analizaremos para sugerirte una categoría; la verás al volver a editar.'
+                    : 'MP4, WebM o MOV, hasta 60 segundos y 50 MB. Lo analizaremos mientras completas el formulario para sugerirte una categoría.'}
               </p>
             )}
             {editando && videoActual && !video && (
@@ -423,13 +469,20 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
           <AccionModal
             type="submit"
             variante="principal"
-            disabled={!formState.isValid || Boolean(errorImagen) || Boolean(errorVideo) || validandoVideo || formState.isSubmitting}
+            disabled={
+              !formState.isValid ||
+              Boolean(errorImagen) ||
+              Boolean(errorVideo) ||
+              validandoVideo ||
+              progresoVideo !== undefined ||
+              formState.isSubmitting
+            }
             icono={<CalendarPlus size={20} className="hidden md:block" />}
             className="h-11 gap-0 md:h-13 md:gap-4"
           >
             {editando ? 'Guardar cambios' : 'Crear evento'}
           </AccionModal>
-          <AccionModal onClick={onCerrar} icono={<CalendarX size={20} className="hidden md:block" />} className="h-11 gap-0 md:h-13 md:gap-4">
+          <AccionModal onClick={cancelar} icono={<CalendarX size={20} className="hidden md:block" />} className="h-11 gap-0 md:h-13 md:gap-4">
             Cancelar
           </AccionModal>
         </div>
