@@ -101,6 +101,9 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
   // Si el evento se creó pero falló la subida de la imagen o del video, reintentar no debe crearlo otra vez.
   const [idCreado, setIdCreado] = useState<number>()
   const [errores, setErrores] = useState<string[]>([])
+  const [mensajeVerificacion, setMensajeVerificacion] = useState<string>()
+  const [verificacionPendiente, setVerificacionPendiente] = useState(false)
+  const [reintentandoVerificacion, setReintentandoVerificacion] = useState(false)
   const [camposVoz, setCamposVoz] = useState<string[]>([])
   const { register, control, watch, setValue, handleSubmit, formState } = useForm<Datos>({
     resolver: zodResolver(useMemo(() => crearEsquema(editando), [editando])),
@@ -144,18 +147,21 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     setImagen(archivo)
   }
 
-  async function subirImagen(id: number) {
-    if (!imagen) return []
-    const { error } = await api.PUT('/api/eventos/{id}/imagen/', {
-      params: { path: { id } },
-      body: { imagen: imagen as unknown as string },
-      bodySerializer: () => {
-        const datos = new FormData()
-        datos.append('imagen', imagen)
-        return datos
-      },
+  function datosEventoMultipart(comunes: Record<string, unknown>, fechas?: { inicio: string; fin: string }[]) {
+    const formData = new FormData()
+    Object.entries(comunes).forEach(([campo, valor]) => {
+      if (valor !== null && valor !== undefined) formData.append(campo, String(valor))
     })
-    return error ? todosLosMensajes(error) : []
+    if (fechas) formData.append('fechas', JSON.stringify(fechas))
+    if (imagen) formData.append('imagen', imagen)
+    if (videoPrevio) formData.append('video', String(videoPrevio.id))
+    return formData
+  }
+
+  function idEventoDeError(error: unknown): number | undefined {
+    if (!error || typeof error !== 'object') return undefined
+    const id = (error as { evento_id?: unknown }).evento_id
+    return typeof id === 'number' ? id : undefined
   }
 
   async function elegirVideo(archivo?: File) {
@@ -198,9 +204,16 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
 
   const videoSugerencia = editando ? (videoActual && !video && !quitarVideo ? videoActual : undefined) : videoPrevioActual
 
+  async function refrescarEvento(id: number) {
+    cliente.removeQueries({ queryKey: ['video', id] })
+    await Promise.all(['mis-eventos', 'eventos', 'mapa', 'evento'].map((clave) => cliente.invalidateQueries({ queryKey: [clave] })))
+  }
+
   // Si se cancela la creación, el video ya subido se descarta (el backend también limpia los que queden).
   function cancelar() {
     if (videoPrevio && !idCreado) descartarVideoPrevio(videoPrevio.id)
+    const id = evento?.id ?? idCreado
+    if (id) void refrescarEvento(id)
     onCerrar()
   }
 
@@ -218,6 +231,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
 
   async function enviar(datos: Datos) {
     setErrores([])
+    setMensajeVerificacion(undefined)
     const comunes = {
       nombre: datos.nombre,
       descripcion: datos.descripcion,
@@ -232,21 +246,57 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     let id = evento?.id ?? idCreado
     let mensajes: string[] = []
     if (!evento && !idCreado) {
-      const { data, error } = await api.POST('/api/eventos/', {
-        body: {
-          ...comunes,
-          fechas: datos.fechas.map((f) => ({ inicio: localAIso(f.inicio), fin: localAIso(f.fin) })),
-          ...(videoPrevio ? { video: videoPrevio.id } : {}),
-        },
-      })
+      const fechasEnvio = datos.fechas.map((f) => ({ inicio: localAIso(f.inicio), fin: localAIso(f.fin) }))
+      const cuerpo = {
+        ...comunes,
+        fechas: fechasEnvio,
+        ...(videoPrevio ? { video: videoPrevio.id } : {}),
+        ...(imagen ? { imagen: imagen as unknown as string } : {}),
+      }
+      const opciones = imagen
+        ? { body: cuerpo as never, bodySerializer: () => datosEventoMultipart(comunes, fechasEnvio) }
+        : { body: cuerpo }
+      const { data, error, response } = await api.POST('/api/eventos/', opciones)
       id = data?.id
+      if (response.status === 503) id = id ?? idEventoDeError(error)
       setIdCreado(id)
       // El evento ya tomó el video: no hay que subirlo otra vez ni descartarlo.
       if (id) setVideoPrevio(undefined)
       mensajes = todosLosMensajes(error)
+      if (response.status === 503 && id) {
+        setVerificacionPendiente(true)
+        setErrores(['No pudimos verificar la imagen. El evento sigue sin publicarse; puedes reintentar.'])
+        return
+      }
+      if (data?.verificacion_imagen === 'retenida') {
+        setMensajeVerificacion('Tu evento quedó pendiente de revisión. Te avisaremos cuando termine la revisión.')
+        return
+      }
+      if (data?.verificacion_imagen === 'pendiente') {
+        setVerificacionPendiente(true)
+        setErrores(['No pudimos verificar la imagen. El evento sigue sin publicarse; puedes reintentar.'])
+        return
+      }
     } else if (evento) {
-      const { error } = await api.PATCH('/api/eventos/{id}/', { params: { path: { id: evento.id } }, body: comunes })
+      const parametros = { params: { path: { id: evento.id } } }
+      const resultado = imagen
+        ? await api.PATCH('/api/eventos/{id}/', {
+            ...parametros,
+            body: { ...comunes, imagen: imagen as unknown as string } as never,
+            bodySerializer: () => datosEventoMultipart(comunes),
+          })
+        : await api.PATCH('/api/eventos/{id}/', { ...parametros, body: comunes })
+      const { error } = resultado
       mensajes = todosLosMensajes(error)
+      if (resultado.response.status === 503) {
+        setVerificacionPendiente(true)
+        setErrores(['No pudimos verificar la imagen. El evento sigue sin publicarse; puedes reintentar.'])
+        return
+      }
+      if (imagen && resultado.data?.verificacion_imagen === 'retenida') {
+        setMensajeVerificacion('La nueva imagen quedó pendiente de revisión. El evento no aparece en el feed ni en el mapa.')
+        return
+      }
       // PUBLICATION-3 · criterio 2: solo se envían las fechas que cambiaron; las demás no se tocan.
       for (const f of datos.fechas) {
         const original = evento.fechas.find((o) => o.id === f.id)
@@ -259,23 +309,53 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
         mensajes.push(...todosLosMensajes(errorFecha))
       }
     }
-    if (id && !mensajes.length) mensajes = await subirImagen(id)
     if (id && !mensajes.length) mensajes = await guardarVideo(id)
     if (id) {
       // RNF-005: los cambios se ven en la siguiente consulta de Mis Eventos, el feed y el mapa.
-      cliente.removeQueries({ queryKey: ['video', id] })
-      await Promise.all(['mis-eventos', 'eventos', 'mapa', 'evento'].map((clave) => cliente.invalidateQueries({ queryKey: [clave] })))
+      await refrescarEvento(id)
     }
     if (mensajes.length && !evento && id) {
       mensajes = ['El evento ya se publicó, pero falta un archivo. Corrígelo y vuelve a intentarlo, o cierra y agrégalo luego desde «Editar».', ...mensajes]
     }
     if (mensajes.length) setErrores(mensajes)
+    else if (!evento) setMensajeVerificacion('Evento publicado correctamente.')
     else onCerrar()
+  }
+
+  async function reintentarVerificacion() {
+    const id = evento?.id ?? idCreado
+    if (!id) return
+    setReintentandoVerificacion(true)
+    setErrores([])
+    const { data, error } = await api.POST('/api/eventos/{id}/verificar-imagen/', { params: { path: { id } } })
+    setReintentandoVerificacion(false)
+    if (error || !data) {
+      setErrores(todosLosMensajes(error).length ? todosLosMensajes(error) : ['No pudimos verificar la imagen. Intenta de nuevo.'])
+      return
+    }
+    setVerificacionPendiente(false)
+    await refrescarEvento(id)
+    if (data.verificacion_imagen === 'retenida') {
+      setMensajeVerificacion('Tu evento quedó pendiente de revisión. Te avisaremos cuando termine la revisión.')
+      return
+    }
+    onCerrar()
   }
 
   return (
     <Modal titulo={editando ? 'Editar evento' : 'Crear evento'} onCerrar={cancelar} className="p-6 md:p-8">
       <form onSubmit={handleSubmit(enviar)} noValidate className="flex flex-col gap-6">
+        {mensajeVerificacion && (
+          <div role="status" className="rounded-control bg-badge p-4 text-sm text-texto">
+            <p>{mensajeVerificacion}</p>
+            <button type="button" onClick={cancelar} className="mt-3 font-semibold text-primario">Entendido</button>
+          </div>
+        )}
+        {verificacionPendiente && (
+          <button type="button" disabled={reintentandoVerificacion} onClick={reintentarVerificacion} className="self-start text-sm font-semibold text-primario disabled:opacity-60">
+            {reintentandoVerificacion ? 'Verificando imagen…' : 'Reintentar verificación'}
+          </button>
+        )}
         <div className="flex flex-col gap-4">
           {!editando && (
             <AsistenteVoz
@@ -448,6 +528,8 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
             variante="principal"
             disabled={
               !formState.isValid ||
+              Boolean(mensajeVerificacion) ||
+              verificacionPendiente ||
               Boolean(errorImagen) ||
               Boolean(errorVideo) ||
               validandoVideo ||

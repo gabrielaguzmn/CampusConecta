@@ -7,6 +7,13 @@ urlpatterns = [
     path("eventos/<int:pk>/reportes/", views.ReportarView.as_view(), name="reportar"),
     path("admin/casos/", views.AdminCasosView.as_view(), name="admin-casos"),
     path("admin/casos/<int:pk>/", views.AdminCasoView.as_view(), name="admin-caso"),
+    path("moderacion/casos/", views.AdminRetencionesView.as_view(), name="moderacion-retenciones"),
+    path("moderacion/casos/<int:pk>/", views.AdminRetencionDetalleView.as_view(), name="moderacion-retencion-detalle"),
+    path(
+        "moderacion/casos/<int:pk>/aprobar/",
+        views.AdminAprobarRetencionView.as_view(),
+        name="moderacion-retencion-aprobar",
+    ),
     path("admin/eventos/", views.AdminEventosView.as_view(), name="admin-eventos"),
     path("admin/eventos/<int:pk>/ocultar/", views.AdminOcultarEventoView.as_view(), name="admin-evento-ocultar"),
     path("admin/eventos/<int:pk>/restaurar/", views.AdminRestaurarEventoView.as_view(), name="admin-evento-restaurar"),

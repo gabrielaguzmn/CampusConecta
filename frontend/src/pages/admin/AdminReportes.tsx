@@ -1,14 +1,125 @@
 import { useState } from 'react'
-import { useCasos, useRefrescar, type Caso, type EstadoCaso } from '../../api/admin'
+import { useCasos, useRefrescar, useRetenciones, type Caso, type EstadoCaso } from '../../api/admin'
 import { api } from '../../api/client'
 import { useNormas } from '../../api/queries'
 import { AccionModal } from '../../components/AccionModal'
+import { CampoSeleccion } from '../../components/CampoSeleccion'
+import { CampoTexto } from '../../components/CampoTexto'
 import { Chip } from '../../components/Chip'
 import { Modal } from '../../components/Modal'
 import { Cargando, Errores, ModalMotivo, Pildora, useAccion } from './comunes'
 
 // ADMIN-2 · RF-026, RF-031: casos agrupados por evento con estados pendiente por revisión, en revisión y revisado.
 const ESTADOS: Record<EstadoCaso, string> = { pendiente: 'Pendiente por revisión', en_revision: 'En revisión', revisado: 'Revisado' }
+const NOMBRES_RIESGO: Record<string, string> = {
+  adult: 'Adulto',
+  spoof: 'Falsificación o parodia',
+  medical: 'Médico',
+  violence: 'Violencia',
+  racy: 'Sugerente',
+}
+const fechaRetencion = new Intl.DateTimeFormat('es-CO', {
+  timeZone: 'America/Bogota',
+  dateStyle: 'medium',
+  timeStyle: 'short',
+})
+
+function nivelesRiesgo(caso: Caso): [string, string][] {
+  const evidencia = caso.resultado_analisis
+  if (!evidencia || typeof evidencia !== 'object' || !('resultado' in evidencia)) return []
+  const resultado = evidencia.resultado
+  if (!resultado || typeof resultado !== 'object') return []
+  return Object.entries(resultado)
+    .filter(([clave, valor]) => clave in NOMBRES_RIESGO && typeof valor === 'string')
+    .map(([clave, valor]) => [NOMBRES_RIESGO[clave], String(valor)])
+}
+
+function TarjetaRetencion({ caso }: { caso: Caso }) {
+  const normas = useNormas()
+  const refrescar = useRefrescar()
+  const { enviando, errores, ejecutar } = useAccion()
+  const [ocultando, setOcultando] = useState(false)
+  const [norma, setNorma] = useState('')
+  const [explicacion, setExplicacion] = useState('')
+  const [errorExplicacion, setErrorExplicacion] = useState<string>()
+  const ruta = { params: { path: { id: caso.id } } }
+
+  async function confirmarOcultamiento() {
+    if (!norma) return
+    if (!explicacion.trim()) {
+      setErrorExplicacion('Escribe una explicación para ocultar el evento.')
+      return
+    }
+    await ejecutar(
+      () =>
+        api.PATCH('/api/admin/casos/{id}/', {
+          ...ruta,
+          body: {
+            estado: 'revisado',
+            decision_ocultar: true,
+            norma: Number(norma) as NonNullable<Caso['reportes'][number]['causa']>,
+            explicacion,
+          },
+        }),
+      async () => {
+        await refrescar()
+        setOcultando(false)
+      },
+    )
+  }
+
+  return (
+    <article aria-label={`Evento pendiente de revisión: ${caso.evento.nombre}`} className="flex flex-col gap-4 rounded-tarjeta bg-superficie p-5 shadow-tarjeta md:p-6">
+      <div className="flex flex-col gap-3 md:flex-row">
+        {caso.evento.imagen && (
+          <img src={caso.evento.imagen} alt={`Imagen del evento ${caso.evento.nombre}`} className="max-h-64 w-full rounded-control object-contain bg-fondo md:w-56" />
+        )}
+        <div className="flex flex-1 flex-col gap-2">
+          <div className="flex flex-wrap gap-2">
+            <Pildora tono="alerta">Pendiente de revisión</Pildora>
+            {caso.fecha_retencion && <Pildora>{fechaRetencion.format(new Date(caso.fecha_retencion))}</Pildora>}
+          </div>
+          <h3 className="text-lg font-bold">{caso.evento.nombre}</h3>
+          <p className="text-[13px] text-texto-secundario">Creado por {caso.evento.creador.nombre} · {caso.evento.creador.email}</p>
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-[13px]">
+            {nivelesRiesgo(caso).map(([nombre, nivel]) => (
+              <div key={nombre}>
+                <dt className="font-semibold">{nombre}</dt>
+                <dd className="text-texto-secundario">{nivel}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </div>
+      <Errores mensajes={errores} />
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <AccionModal
+          variante="principal"
+          disabled={enviando}
+          onClick={() => ejecutar(() => api.POST('/api/moderacion/casos/{id}/aprobar/', ruta), refrescar)}
+        >
+          Aprobar publicación
+        </AccionModal>
+        <AccionModal variante="destructiva" disabled={enviando} onClick={() => setOcultando(true)}>
+          Ocultar evento
+        </AccionModal>
+      </div>
+      {ocultando && (
+        <Modal titulo="Ocultar evento" onCerrar={() => setOcultando(false)}>
+          <p className="text-sm text-texto-secundario">El creador verá la norma y explicación, y recibirá un correo.</p>
+          <CampoSeleccion etiqueta="Norma incumplida" required value={norma} onChange={(e) => setNorma(e.target.value)}>
+            <option value="" disabled>Selecciona una norma</option>
+            {normas.data?.map((item) => <option key={item.id} value={item.id}>{item.id}. {item.nombre}</option>)}
+          </CampoSeleccion>
+          <CampoTexto etiqueta="Explicación obligatoria" multilinea value={explicacion} error={errorExplicacion} onChange={(e) => { setExplicacion(e.target.value); setErrorExplicacion(undefined) }} />
+          <AccionModal variante="destructiva" disabled={!norma || !explicacion.trim() || enviando} onClick={confirmarOcultamiento}>
+            Confirmar ocultamiento
+          </AccionModal>
+        </Modal>
+      )}
+    </article>
+  )
+}
 
 function TarjetaCaso({ caso }: { caso: Caso }) {
   const normas = useNormas()
@@ -107,8 +218,18 @@ function TarjetaCaso({ caso }: { caso: Caso }) {
 export function AdminReportes() {
   const [estado, setEstado] = useState<EstadoCaso>()
   const casos = useCasos(estado)
+  const retenciones = useRetenciones()
   return (
     <section className="flex flex-col gap-6">
+      <section className="flex flex-col gap-4" aria-labelledby="retenciones-title">
+        <h2 id="retenciones-title" className="text-xl font-bold">Contenido pendiente de revisión</h2>
+        <Cargando consulta={retenciones} vacio={retenciones.data?.length === 0}>
+          <ul className="grid gap-6 md:grid-cols-2">
+            {retenciones.data?.map((caso) => <li key={caso.id}><TarjetaRetencion caso={caso} /></li>)}
+          </ul>
+        </Cargando>
+      </section>
+      <h2 className="text-xl font-bold">Reportes de usuarios</h2>
       <div className="flex gap-2 overflow-x-auto rounded-tarjeta bg-superficie p-4 [scrollbar-width:none]">
         <Chip activo={!estado} onClick={() => setEstado(undefined)}>
           Todos

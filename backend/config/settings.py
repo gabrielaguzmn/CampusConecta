@@ -26,6 +26,7 @@ INSTALLED_APPS = [
     "eventos",
     "moderacion",
     "multimedia",
+    "vision",
     "voice_assistant",
 ]
 
@@ -91,8 +92,17 @@ MEDIA_URL = "media/"
 # MEDIA-1, MEDIA-2: video corto del evento. Se guarda en disco (MEDIA_ROOT/videos) y su clasificación usa un modelo de
 # visión de Groq sobre 3 fotogramas extraídos con OpenCV.
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-GROQ_MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b")  # debe aceptar imágenes (máx. 3 por petición)
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b")
 GROQ_TIMEOUT_SEGUNDOS = int(os.environ.get("GROQ_TIMEOUT_SEGUNDOS", "60"))
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "nvidia/nemotron-3.5-super-vl:free")
+VISION = {
+    "TIMEOUT_SEGUNDOS": int(os.environ.get("VISION_TIMEOUT_SEGUNDOS", "15")),
+    "PROMPT_VERSION": os.environ.get("VISION_PROMPT_VERSION", "v1"),
+    "UMBRAL_ADULTO": os.environ.get("VISION_UMBRAL_ADULTO", "LIKELY"),
+    "UMBRAL_VIOLENCIA": os.environ.get("VISION_UMBRAL_VIOLENCIA", "LIKELY"),
+    "UMBRAL_SUGERENTE": os.environ.get("VISION_UMBRAL_SUGERENTE", "VERY_LIKELY"),
+}
 VIDEO_ALMACENAMIENTO = "multimedia.almacenamiento.AlmacenamientoLocal"
 VIDEO_CLASIFICADOR = "multimedia.clasificador.ClasificadorGroq"
 VIDEO = {

@@ -3,8 +3,16 @@ import { useNormas } from '../../api/queries'
 import { Cargando, Pildora } from './comunes'
 
 // ADMIN-4 · criterios 3 y 4 · RF-034: registro completo y de solo lectura (sin acciones de edición ni borrado).
-const ACCIONES = { ocultar: 'Ocultar', restaurar: 'Restaurar', suspender: 'Suspender', reactivar: 'Reactivar', eliminar: 'Eliminar' } as const
-const ACCIONES_DE_ALERTA = ['ocultar', 'suspender', 'eliminar']
+const ACCIONES = {
+  ocultar: 'Ocultar',
+  restaurar: 'Restaurar',
+  suspender: 'Suspender',
+  reactivar: 'Reactivar',
+  eliminar: 'Eliminar',
+  retener: 'Retención automática',
+  aprobar: 'Aprobación administrativa',
+} as const
+const ACCIONES_DE_ALERTA = ['ocultar', 'suspender', 'eliminar', 'retener']
 
 const fechaHora = new Intl.DateTimeFormat('es-CO', { timeZone: 'America/Bogota', dateStyle: 'medium', timeStyle: 'short' })
 
@@ -23,11 +31,15 @@ export function AdminRegistro() {
             <dl className="grid gap-x-6 gap-y-2 text-[13px] md:grid-cols-2">
               <div>
                 <dt className="font-semibold">Administrador</dt>
-                <dd className="text-texto-secundario">{r.administrador.nombre} · {r.administrador.email}</dd>
+                <dd className="text-texto-secundario">
+                  {r.administrador ? `${r.administrador.nombre} · ${r.administrador.email}` : 'Sistema automático'}
+                </dd>
               </div>
               <div>
                 <dt className="font-semibold">Cuenta afectada</dt>
-                <dd className="text-texto-secundario">{r.cuenta_afectada.nombre} · {r.cuenta_afectada.email}</dd>
+                <dd className="text-texto-secundario">
+                  {r.cuenta_afectada ? `${r.cuenta_afectada.nombre} · ${r.cuenta_afectada.email}` : 'No aplica'}
+                </dd>
               </div>
               {(r.evento != null || r.fecha != null) && (
                 <div>
@@ -37,6 +49,12 @@ export function AdminRegistro() {
                     {r.fecha != null && r.evento != null ? ' · ' : ''}
                     {r.evento != null ? `Evento #${r.evento}` : ''}
                   </dd>
+                </div>
+              )}
+              {r.analisis != null && (
+                <div>
+                  <dt className="font-semibold">Evidencia de análisis</dt>
+                  <dd className="text-texto-secundario">Análisis IA #{r.analisis}</dd>
                 </div>
               )}
               <div>

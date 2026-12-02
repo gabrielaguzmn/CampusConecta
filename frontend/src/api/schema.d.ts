@@ -490,7 +490,7 @@ export interface paths {
          */
         get: operations["eventos_list"];
         put?: never;
-        /** @description PUBLICATION-1: crear y publicar un evento con una o varias fechas. */
+        /** @description PUBLICATION-1, MOD-1: verificar la imagen antes de que el evento sea visible. */
         post: operations["eventos_create"];
         delete?: never;
         options?: never;
@@ -583,6 +583,23 @@ export interface paths {
         put?: never;
         /** @description DISPLAY-3, RF-007, RF-030: reportar un evento desde su detalle; solo se confirma el envío. */
         post: operations["eventos_reportes_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/eventos/{id}/verificar-imagen/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description E4: reintentar el análisis de la imagen pendiente, solo por el creador. */
+        post: operations["eventos_verificar_imagen_create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -724,6 +741,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/moderacion/casos/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description E5: bandeja de retenciones automáticas abiertas, dentro de CasoReporte. */
+        get: operations["moderacion_casos_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/moderacion/casos/{id}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["moderacion_casos_retrieve"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/moderacion/casos/{id}/aprobar/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["moderacion_casos_aprobar_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/normas/": {
         parameters: {
             query?: never;
@@ -852,6 +918,10 @@ export interface components {
             estado?: components["schemas"]["EstadoCasoEnum"];
             decision_ocultar?: boolean | null;
             reportes: components["schemas"]["Reporte"][];
+            retencion_automatica?: boolean;
+            /** Format: date-time */
+            readonly fecha_retencion: string | null;
+            readonly resultado_analisis: unknown;
         };
         Categoria: {
             readonly id: number;
@@ -914,6 +984,7 @@ export interface components {
             /** Format: uri */
             imagen?: string | null;
             readonly video: components["schemas"]["VideoEvento"] | null;
+            verificacion_imagen?: components["schemas"]["EventoVerificacionImagenEnum"];
             enlace_externo?: string;
             contacto?: string;
             oculto?: boolean;
@@ -926,8 +997,10 @@ export interface components {
             nombre: string;
             oculto: boolean;
             creador: components["schemas"]["UsuarioBreve"];
+            /** Format: uri */
+            readonly imagen: string;
         };
-        /** @description PUBLICATION-1: RF-008 (obligatorios) y RF-010 (opcionales). La imagen se sube aparte. */
+        /** @description PUBLICATION-1 y MOD-1: los datos y la imagen se reciben antes de hacer visible el evento. */
         EventoCreacionRequest: {
             nombre: string;
             categoria: number;
@@ -939,6 +1012,8 @@ export interface components {
             enlace_externo?: string;
             contacto?: string;
             fechas: components["schemas"]["FechaEntradaRequest"][];
+            /** Format: binary */
+            imagen?: string;
             /** @description Id del video subido con POST /api/videos/ (opcional). */
             video?: number | null;
         };
@@ -967,6 +1042,13 @@ export interface components {
             contacto?: string;
             fechas: components["schemas"]["FechaPublica"][];
         };
+        /**
+         * @description * `aprobada` - Aprobada
+         *     * `pendiente` - Pendiente
+         *     * `retenida` - Retenida
+         * @enum {string}
+         */
+        EventoVerificacionImagenEnum: "aprobada" | "pendiente" | "retenida";
         /** @description PUBLICATION-7, G-05: nuevo fin posterior al actual y sin solapar otra fecha. */
         ExtensionRequest: {
             /** Format: date-time */
@@ -1064,6 +1146,8 @@ export interface components {
             cupo?: number | null;
             enlace_externo?: string;
             contacto?: string;
+            /** Format: binary */
+            imagen?: string;
         };
         /** @description PUBLICATION-3, G-30: de una fecha próxima se editan el día, el inicio y el fin. */
         PatchedFechaEdicionRequest: {
@@ -1083,16 +1167,17 @@ export interface components {
             readonly id: number;
             /** Format: date-time */
             readonly fecha_hora: string;
-            administrador: components["schemas"]["UsuarioBreve"];
+            administrador: components["schemas"]["UsuarioBreve"] | null;
             tipo_accion: components["schemas"]["TipoAccionEnum"];
             evento?: number | null;
             fecha?: number | null;
-            cuenta_afectada: components["schemas"]["UsuarioBreve"];
+            cuenta_afectada: components["schemas"]["UsuarioBreve"] | null;
             norma?: (components["schemas"]["NormaEnum"] | components["schemas"]["NullEnum"]) | null;
             explicacion?: string;
             reportes?: number[];
             estado_anterior: string;
             estado_posterior: string;
+            analisis?: number | null;
         };
         RegistroRequest: {
             nombre: string;
@@ -1129,9 +1214,11 @@ export interface components {
          *     * `suspender` - Suspender
          *     * `reactivar` - Reactivar
          *     * `eliminar` - Eliminar
+         *     * `retener` - Retener automáticamente
+         *     * `aprobar` - Aprobar
          * @enum {string}
          */
-        TipoAccionEnum: "ocultar" | "restaurar" | "suspender" | "reactivar" | "eliminar";
+        TipoAccionEnum: "ocultar" | "restaurar" | "suspender" | "reactivar" | "eliminar" | "retener" | "aprobar";
         /**
          * @description * `edificio` - Edificio
          *     * `cancha` - Cancha
@@ -1192,6 +1279,18 @@ export interface components {
             /** Format: email */
             email: string;
         };
+        VerificacionPendiente: {
+            detail: string;
+            evento_id: number;
+            verificacion_imagen: components["schemas"]["VerificacionPendienteVerificacionImagenEnum"];
+            puede_reintentar: boolean;
+        };
+        /**
+         * @description * `pendiente` - pendiente
+         *     * `retenida` - retenida
+         * @enum {string}
+         */
+        VerificacionPendienteVerificacionImagenEnum: "pendiente" | "retenida";
         /** @description MEDIA-1 y MEDIA-2: video del evento y categoría que sugiere su análisis. */
         VideoEvento: {
             /** Format: uri */
@@ -1949,7 +2048,6 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["EventoCreacionRequest"];
-                "application/x-www-form-urlencoded": components["schemas"]["EventoCreacionRequest"];
                 "multipart/form-data": components["schemas"]["EventoCreacionRequest"];
             };
         };
@@ -1960,6 +2058,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Evento"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerificacionPendiente"];
                 };
             };
         };
@@ -2017,7 +2123,6 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["PatchedEventoEdicionRequest"];
-                "application/x-www-form-urlencoded": components["schemas"]["PatchedEventoEdicionRequest"];
                 "multipart/form-data": components["schemas"]["PatchedEventoEdicionRequest"];
             };
         };
@@ -2028,6 +2133,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Evento"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerificacionPendiente"];
                 };
             };
         };
@@ -2103,6 +2216,14 @@ export interface operations {
                     "application/json": components["schemas"]["Evento"];
                 };
             };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerificacionPendiente"];
+                };
+            };
         };
     };
     eventos_imagen_destroy: {
@@ -2148,6 +2269,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConfirmacionReporte"];
+                };
+            };
+        };
+    };
+    eventos_verificar_imagen_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Evento"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerificacionPendiente"];
                 };
             };
         };
@@ -2370,6 +2520,67 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Evento"][];
+                };
+            };
+        };
+    };
+    moderacion_casos_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Caso"][];
+                };
+            };
+        };
+    };
+    moderacion_casos_retrieve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Caso"];
+                };
+            };
+        };
+    };
+    moderacion_casos_aprobar_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Caso"];
                 };
             };
         };

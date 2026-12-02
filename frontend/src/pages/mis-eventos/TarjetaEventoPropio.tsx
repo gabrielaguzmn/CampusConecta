@@ -92,6 +92,11 @@ export function TarjetaEventoPropio({
           </button>
         )}
       </div>
+      {evento.verificacion_imagen && evento.verificacion_imagen !== 'aprobada' && (
+        <p role="status" className="flex items-center rounded-control bg-badge px-3 py-2 text-[13px] font-semibold text-accion">
+          Pendiente de revisión
+        </p>
+      )}
       <p className="flex items-center gap-2 text-[13px] text-texto-secundario">
         <MapPin size={16} aria-hidden className="shrink-0 text-metadatos" />
         {lugar}

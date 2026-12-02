@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
 from rest_framework import generics, serializers, status
@@ -9,7 +10,7 @@ from rest_framework.views import APIView
 from config.excepciones import Conflicto
 from cuentas.models import Usuario
 from cuentas.permissions import EsAdministrador
-from eventos.models import EN_VIVO, PROXIMA, Evento, Fecha
+from eventos.models import EN_VIVO, IMAGEN_RETENIDA, PROXIMA, Evento, Fecha
 from eventos.serializers import EventoSerializer
 from eventos.views import eventos_visibles
 from moderacion import servicios
@@ -75,7 +76,8 @@ class AdminCasosView(generics.ListAPIView):
 
     def get_queryset(self):
         estado = self.request.query_params.get("estado")
-        return casos().filter(estado=estado) if estado else casos()
+        queryset = casos().filter(Q(retencion_automatica=False) | Q(reportes__isnull=False)).distinct()
+        return queryset.filter(estado=estado) if estado else queryset
 
 
 class AdminCasoView(APIView):
@@ -83,7 +85,7 @@ class AdminCasoView(APIView):
 
     @extend_schema(responses=CasoSerializer)
     def get(self, request, pk):
-        return Response(CasoSerializer(get_object_or_404(casos(), pk=pk)).data)
+        return Response(CasoSerializer(get_object_or_404(casos(), pk=pk), context={"request": request}).data)
 
     @extend_schema(request=CasoActualizacionSerializer, responses=CasoSerializer)
     @transaction.atomic
@@ -101,14 +103,69 @@ class AdminCasoView(APIView):
             )
         if datos["decision_ocultar"]:
             evento = caso.evento
+            if caso.retencion_automatica and not datos["explicacion"].strip():
+                raise ValidationError({"explicacion": "Para ocultar una retención automática debes indicar una explicación."})
             # Si el evento ya está oculto (o fue eliminado) por otra vía, solo se registra la decisión del caso.
             if not (evento.oculto or evento.eliminado):
                 comprobar_evento_moderable(evento, oculto=False)
                 servicios.ocultar(request.user, evento, datos["norma"], datos["explicacion"], reportes=caso.reportes.all())
+        elif caso.retencion_automatica and datos["estado"] == CasoReporte.REVISADO:
+            servicios.aprobar_retencion(request.user, caso)
+            return Response(CasoSerializer(casos().get(pk=caso.pk), context={"request": request}).data)
         caso.estado = datos["estado"]
         caso.decision_ocultar = datos["decision_ocultar"]
         caso.save()
-        return Response(CasoSerializer(casos().get(pk=caso.pk)).data)
+        return Response(CasoSerializer(casos().get(pk=caso.pk), context={"request": request}).data)
+
+
+class AdminRetencionesView(generics.ListAPIView):
+    """E5: bandeja de retenciones automáticas abiertas, dentro de CasoReporte."""
+
+    serializer_class = CasoSerializer
+    permission_classes = [EsAdministrador]
+    pagination_class = None
+
+    def get_queryset(self):
+        return casos().filter(
+            retencion_automatica=True,
+            evento__verificacion_imagen=IMAGEN_RETENIDA,
+            evento__oculto=False,
+            estado__in=[CasoReporte.PENDIENTE, CasoReporte.EN_REVISION],
+        )
+
+
+class AdminRetencionDetalleView(APIView):
+    permission_classes = [EsAdministrador]
+
+    @extend_schema(responses=CasoSerializer)
+    def get(self, request, pk):
+        caso = get_object_or_404(
+            casos(),
+            pk=pk,
+            retencion_automatica=True,
+            evento__verificacion_imagen=IMAGEN_RETENIDA,
+            evento__oculto=False,
+            estado__in=[CasoReporte.PENDIENTE, CasoReporte.EN_REVISION],
+        )
+        return Response(CasoSerializer(caso, context={"request": request}).data)
+
+
+class AdminAprobarRetencionView(APIView):
+    permission_classes = [EsAdministrador]
+
+    @extend_schema(request=None, responses=CasoSerializer)
+    @transaction.atomic
+    def post(self, request, pk):
+        caso = get_object_or_404(
+            casos().select_for_update(of=("self",)),
+            pk=pk,
+            retencion_automatica=True,
+            evento__verificacion_imagen=IMAGEN_RETENIDA,
+            evento__oculto=False,
+            estado__in=[CasoReporte.PENDIENTE, CasoReporte.EN_REVISION],
+        )
+        servicios.aprobar_retencion(request.user, caso)
+        return Response(CasoSerializer(casos().get(pk=caso.pk), context={"request": request}).data)
 
 
 # --- Moderación de eventos y fechas (ADMIN-1) ---

@@ -759,15 +759,13 @@ paths:
           description: ''
     post:
       operationId: eventos_create
-      description: 'PUBLICATION-1: crear y publicar un evento con una o varias fechas.'
+      description: 'PUBLICATION-1, MOD-1: verificar la imagen antes de que el evento
+        sea visible.'
       tags:
       - eventos
       requestBody:
         content:
           application/json:
-            schema:
-              $ref: '#/components/schemas/EventoCreacionRequest'
-          application/x-www-form-urlencoded:
             schema:
               $ref: '#/components/schemas/EventoCreacionRequest'
           multipart/form-data:
@@ -782,6 +780,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Evento'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificacionPendiente'
           description: ''
   /api/eventos/{id}/:
     get:
@@ -821,9 +825,6 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/PatchedEventoEdicionRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/PatchedEventoEdicionRequest'
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/PatchedEventoEdicionRequest'
@@ -835,6 +836,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Evento'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificacionPendiente'
           description: ''
     delete:
       operationId: eventos_destroy
@@ -937,6 +944,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Evento'
           description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificacionPendiente'
+          description: ''
     delete:
       operationId: eventos_imagen_destroy
       parameters:
@@ -985,6 +998,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConfirmacionReporte'
+          description: ''
+  /api/eventos/{id}/verificar-imagen/:
+    post:
+      operationId: eventos_verificar_imagen_create
+      description: 'E4: reintentar el análisis de la imagen pendiente, solo por el
+        creador.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - eventos
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evento'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificacionPendiente'
           description: ''
   /api/eventos/{id}/video/:
     get:
@@ -1227,6 +1268,63 @@ paths:
                 items:
                   $ref: '#/components/schemas/Evento'
           description: ''
+  /api/moderacion/casos/:
+    get:
+      operationId: moderacion_casos_list
+      description: 'E5: bandeja de retenciones automáticas abiertas, dentro de CasoReporte.'
+      tags:
+      - moderacion
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Caso'
+          description: ''
+  /api/moderacion/casos/{id}/:
+    get:
+      operationId: moderacion_casos_retrieve
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - moderacion
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Caso'
+          description: ''
+  /api/moderacion/casos/{id}/aprobar/:
+    post:
+      operationId: moderacion_casos_aprobar_create
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - moderacion
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Caso'
+          description: ''
   /api/normas/:
     get:
       operationId: normas_list
@@ -1391,10 +1489,22 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Reporte'
+        retencion_automatica:
+          type: boolean
+        fecha_retencion:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+        resultado_analisis:
+          nullable: true
+          readOnly: true
       required:
       - evento
+      - fecha_retencion
       - id
       - reportes
+      - resultado_analisis
     Categoria:
       type: object
       properties:
@@ -1538,6 +1648,8 @@ components:
           - $ref: '#/components/schemas/VideoEvento'
           readOnly: true
           nullable: true
+        verificacion_imagen:
+          $ref: '#/components/schemas/EventoVerificacionImagenEnum'
         enlace_externo:
           oneOf:
           - type: string
@@ -1582,15 +1694,20 @@ components:
           type: boolean
         creador:
           $ref: '#/components/schemas/UsuarioBreve'
+        imagen:
+          type: string
+          format: uri
+          readOnly: true
       required:
       - creador
       - id
+      - imagen
       - nombre
       - oculto
     EventoCreacionRequest:
       type: object
-      description: 'PUBLICATION-1: RF-008 (obligatorios) y RF-010 (opcionales). La
-        imagen se sube aparte.'
+      description: 'PUBLICATION-1 y MOD-1: los datos y la imagen se reciben antes
+        de hacer visible el evento.'
       properties:
         nombre:
           type: string
@@ -1624,6 +1741,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/FechaEntradaRequest'
+        imagen:
+          type: string
+          format: binary
+          writeOnly: true
         video:
           type: integer
           writeOnly: true
@@ -1716,6 +1837,16 @@ components:
       - responsable
       - ubicacion
       - video
+    EventoVerificacionImagenEnum:
+      enum:
+      - aprobada
+      - pendiente
+      - retenida
+      type: string
+      description: |-
+        * `aprobada` - Aprobada
+        * `pendiente` - Pendiente
+        * `retenida` - Retenida
     ExtensionRequest:
       type: object
       description: 'PUBLICATION-7, G-05: nuevo fin posterior al actual y sin solapar
@@ -1930,6 +2061,10 @@ components:
             maxLength: 0
         contacto:
           type: string
+        imagen:
+          type: string
+          format: binary
+          writeOnly: true
     PatchedFechaEdicionRequest:
       type: object
       description: 'PUBLICATION-3, G-30: de una fecha próxima se editan el día, el
@@ -1969,7 +2104,9 @@ components:
           format: date-time
           readOnly: true
         administrador:
-          $ref: '#/components/schemas/UsuarioBreve'
+          allOf:
+          - $ref: '#/components/schemas/UsuarioBreve'
+          nullable: true
         tipo_accion:
           $ref: '#/components/schemas/TipoAccionEnum'
         evento:
@@ -1979,7 +2116,9 @@ components:
           type: integer
           nullable: true
         cuenta_afectada:
-          $ref: '#/components/schemas/UsuarioBreve'
+          allOf:
+          - $ref: '#/components/schemas/UsuarioBreve'
+          nullable: true
         norma:
           nullable: true
           minimum: 0
@@ -1999,6 +2138,9 @@ components:
         estado_posterior:
           type: string
           maxLength: 50
+        analisis:
+          type: integer
+          nullable: true
       required:
       - administrador
       - cuenta_afectada
@@ -2100,6 +2242,8 @@ components:
       - suspender
       - reactivar
       - eliminar
+      - retener
+      - aprobar
       type: string
       description: |-
         * `ocultar` - Ocultar
@@ -2107,6 +2251,8 @@ components:
         * `suspender` - Suspender
         * `reactivar` - Reactivar
         * `eliminar` - Eliminar
+        * `retener` - Retener automáticamente
+        * `aprobar` - Aprobar
     TipoEnum:
       enum:
       - edificio
@@ -2263,6 +2409,30 @@ components:
       - email
       - id
       - nombre
+    VerificacionPendiente:
+      type: object
+      properties:
+        detail:
+          type: string
+        evento_id:
+          type: integer
+        verificacion_imagen:
+          $ref: '#/components/schemas/VerificacionPendienteVerificacionImagenEnum'
+        puede_reintentar:
+          type: boolean
+      required:
+      - detail
+      - evento_id
+      - puede_reintentar
+      - verificacion_imagen
+    VerificacionPendienteVerificacionImagenEnum:
+      enum:
+      - pendiente
+      - retenida
+      type: string
+      description: |-
+        * `pendiente` - pendiente
+        * `retenida` - retenida
     VideoEvento:
       type: object
       description: 'MEDIA-1 y MEDIA-2: video del evento y categoría que sugiere su

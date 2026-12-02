@@ -1,4 +1,6 @@
 from rest_framework import serializers
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 
 from cuentas.models import Usuario
 from moderacion.models import CasoReporte, RegistroModeracion, Reporte
@@ -37,6 +39,15 @@ class EventoBreveSerializer(serializers.Serializer):
     nombre = serializers.CharField()
     oculto = serializers.BooleanField()
     creador = UsuarioBreveSerializer()
+    imagen = serializers.SerializerMethodField()
+
+    @extend_schema_field(OpenApiTypes.URI)
+    def get_imagen(self, evento):
+        if not evento.imagen:
+            return None
+        url = evento.imagen.url
+        request = self.context.get("request")
+        return request.build_absolute_uri(url) if request else url
 
 
 class CasoSerializer(serializers.ModelSerializer):
@@ -44,10 +55,38 @@ class CasoSerializer(serializers.ModelSerializer):
 
     evento = EventoBreveSerializer()
     reportes = ReporteSerializer(many=True)
+    fecha_retencion = serializers.SerializerMethodField()
+    resultado_analisis = serializers.SerializerMethodField()
 
     class Meta:
         model = CasoReporte
-        fields = ["id", "evento", "estado", "decision_ocultar", "reportes"]
+        fields = [
+            "id", "evento", "estado", "decision_ocultar", "reportes", "retencion_automatica",
+            "fecha_retencion", "resultado_analisis",
+        ]
+
+    def _registro_retencion(self, caso):
+        return (
+            RegistroModeracion.objects.filter(evento=caso.evento, tipo_accion=RegistroModeracion.RETENER)
+            .select_related("analisis")
+            .order_by("-fecha_hora", "-pk")
+            .first()
+        )
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_fecha_retencion(self, caso):
+        registro = self._registro_retencion(caso) if caso.retencion_automatica else None
+        return registro.fecha_hora if registro else None
+
+    @extend_schema_field(serializers.JSONField(allow_null=True))
+    def get_resultado_analisis(self, caso):
+        registro = self._registro_retencion(caso) if caso.retencion_automatica else None
+        if not registro or not registro.analisis:
+            return None
+        return {
+            "resultado": registro.analisis.resultado,
+            "completado_en": registro.analisis.completado_en,
+        }
 
 
 class MotivoSerializer(serializers.Serializer):
@@ -80,12 +119,13 @@ class CasoActualizacionSerializer(serializers.Serializer):
 class RegistroModeracionSerializer(serializers.ModelSerializer):
     """ADMIN-4 · criterio 3: datos completos de cada acción."""
 
-    administrador = UsuarioBreveSerializer()
-    cuenta_afectada = UsuarioBreveSerializer()
+    administrador = UsuarioBreveSerializer(allow_null=True)
+    cuenta_afectada = UsuarioBreveSerializer(allow_null=True)
 
     class Meta:
         model = RegistroModeracion
         fields = [
             "id", "fecha_hora", "administrador", "tipo_accion", "evento", "fecha", "cuenta_afectada",
             "norma", "explicacion", "reportes", "estado_anterior", "estado_posterior",
+            "analisis",
         ]
