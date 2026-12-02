@@ -5,7 +5,6 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from eventos.models import ESTADOS, Categoria, Evento, Fecha, Ubicacion
-from multimedia.serializers import VideoEventoSerializer
 
 
 class CategoriaSerializer(serializers.ModelSerializer):
@@ -51,15 +50,13 @@ class EventoSerializer(serializers.ModelSerializer):
     categoria = CategoriaSerializer()
     ubicacion = UbicacionSerializer()
     fechas = FechaSerializer(many=True)
-    # MEDIA-1: null si el evento no tiene video (CA-5).
-    video = VideoEventoSerializer(read_only=True, allow_null=True)
 
     class Meta:
         model = Evento
         fields = [
             "id", "nombre", "categoria", "descripcion", "responsable", "ubicacion", "detalle_ubicacion",
-            "cupo", "imagen", "video", "enlace_externo", "contacto", "oculto", "norma_ocultamiento",
-            "explicacion_ocultamiento", "fechas",
+            "cupo", "imagen", "enlace_externo", "contacto", "oculto", "norma_ocultamiento", "explicacion_ocultamiento",
+            "fechas",
         ]
 
 
@@ -76,13 +73,12 @@ class EventoPublicoSerializer(serializers.ModelSerializer):
     categoria = CategoriaSerializer()
     ubicacion = UbicacionSerializer()
     fechas = FechaPublicaSerializer(many=True)
-    video = VideoEventoSerializer(read_only=True, allow_null=True)
 
     class Meta:
         model = Evento
         fields = [
             "id", "nombre", "categoria", "descripcion", "responsable", "ubicacion", "detalle_ubicacion",
-            "cupo", "imagen", "video", "enlace_externo", "contacto", "fechas",
+            "cupo", "imagen", "enlace_externo", "contacto", "fechas",
         ]
 
 
@@ -150,33 +146,16 @@ class EventoCreacionSerializer(serializers.ModelSerializer):
 
     fechas = FechaEntradaSerializer(many=True, allow_empty=False)
     enlace_externo = campo_enlace_externo()
-    # MEDIA-1 y MEDIA-2: video subido antes de publicar con POST /api/videos/; el evento lo toma ya analizado.
-    video = serializers.IntegerField(
-        required=False,
-        allow_null=True,
-        write_only=True,
-        help_text="Id del video subido con POST /api/videos/ (opcional).",
-    )
 
     class Meta:
         model = Evento
         fields = [
             "nombre", "categoria", "descripcion", "responsable", "ubicacion", "detalle_ubicacion",
-            "cupo", "enlace_externo", "contacto", "fechas", "video",
+            "cupo", "enlace_externo", "contacto", "fechas",
         ]
 
     def validate_categoria(self, categoria):
         return validar_categoria_activa(categoria)
-
-    def validate_video(self, video_id):
-        if video_id is None:
-            return None
-        from multimedia.servicios import videos_previos_de
-
-        video = videos_previos_de(self.context["request"].user).filter(pk=video_id).first()
-        if video is None:
-            raise serializers.ValidationError("El video no existe o ya pertenece a otro evento. Vuelve a subirlo.")
-        return video
 
     def validate_fechas(self, fechas):
         vistas = []
@@ -189,13 +168,8 @@ class EventoCreacionSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def create(self, datos):
         fechas = datos.pop("fechas")
-        video = datos.pop("video", None)
         evento = Evento.objects.create(**datos)
         Fecha.objects.bulk_create(Fecha(evento=evento, **fecha) for fecha in fechas)
-        if video is not None:
-            from multimedia.servicios import asociar_video
-
-            asociar_video(video, evento)
         return evento
 
 

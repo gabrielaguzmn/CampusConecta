@@ -5,26 +5,21 @@ import { z } from 'zod'
 import { useQueryClient } from '@tanstack/react-query'
 import { CalendarPlus, CalendarX, Trash2, X } from 'lucide-react'
 import { api, todosLosMensajes } from '../../api/client'
+import type { CamposAfiche } from '../../api/ia'
 import { AsistenteVoz, type CampoVoz } from '../../components/AsistenteVoz'
 import { useCategorias, useUbicaciones } from '../../api/queries'
 import type { components } from '../../api/schema'
-import {
-  descartarVideoPrevio,
-  subirVideo,
-  subirVideoPrevio,
-  useVideoEvento,
-  useVideoPrevio,
-  validarVideo,
-  type VideoPrevio,
-} from '../../api/video'
+import { subirVideo, useVideoEvento, validarVideo } from '../../api/video'
 import { SugerenciaVideo } from '../../components/VideoEvento'
 import { AccionModal } from '../../components/AccionModal'
 import { CampoSeleccion } from '../../components/CampoSeleccion'
 import { CampoTexto } from '../../components/CampoTexto'
 import { Modal } from '../../components/Modal'
+import { ETIQUETAS_AFICHE, sugerenciasDeAfiche, type RutaAfiche, type Sugerencia } from '../../lib/afiche'
 import { formatoDia, isoALocal, localAIso } from '../../lib/formato'
 // Ajusta la ruta si la carpeta del mapa se llama distinto (donde están MapaCampus.tsx y mapa.css).
 import { CampoUbicacionMapa } from '../evento/Campoubicacionmapa'
+import { MarcaIA, PrellenarAfiche } from './PrellenarAfiche'
 
 type Evento = components['schemas']['Evento']
 
@@ -86,12 +81,9 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
   const ubicaciones = useUbicaciones()
   const [imagen, setImagen] = useState<File>()
   const [errorImagen, setErrorImagen] = useState<string>()
-  // MEDIA-1 · video corto opcional, validado al elegirlo. Al CREAR se sube en ese momento (POST /api/videos/) para que
-  // la categoría se sugiera mientras se llena el formulario (MEDIA-2 · CA-2 y CA-3) y se asocia al publicar. Al EDITAR
-  // se sube, se reemplaza o se quita (CA-3) al guardar, como los demás cambios.
+  // MEDIA-1 · video corto opcional: se valida al elegirlo y se sube después de guardar el evento, con su progreso.
+  // Al editar también se puede quitar (CA-3); se quita al guardar, como los demás cambios.
   const [video, setVideo] = useState<File>()
-  const [videoPrevio, setVideoPrevio] = useState<VideoPrevio>()
-  const videoPrevioActual = useVideoPrevio(videoPrevio)
   const [quitarVideo, setQuitarVideo] = useState(false)
   const [errorVideo, setErrorVideo] = useState<string>()
   const [validandoVideo, setValidandoVideo] = useState(false)
@@ -102,7 +94,12 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
   const [idCreado, setIdCreado] = useState<number>()
   const [errores, setErrores] = useState<string[]>([])
   const [camposVoz, setCamposVoz] = useState<string[]>([])
-  const { register, control, watch, setValue, handleSubmit, formState } = useForm<Datos>({
+    // CREATE-1: valores sugeridos por la IA (para marcarlos), sugerencias no aplicadas porque el campo ya tenía datos
+  // y avisos de lo que el afiche no traía.
+  const [sugeridos, setSugeridos] = useState<Partial<Record<RutaAfiche, Sugerencia>>>({})
+  const [pendientes, setPendientes] = useState<Partial<Record<RutaAfiche, Sugerencia>>>({})
+  const [avisosIA, setAvisosIA] = useState<string[]>([])
+  const { register, control, watch, handleSubmit, formState, getValues, setValue } = useForm<Datos>({
     resolver: zodResolver(useMemo(() => crearEsquema(editando), [editando])),
     mode: 'onChange',
     defaultValues: valoresIniciales(evento),
@@ -144,6 +141,30 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     setImagen(archivo)
   }
 
+  function usarSugerencia(ruta: RutaAfiche, sugerencia: Sugerencia) {
+    setValue(ruta, sugerencia.valor, { shouldValidate: true, shouldDirty: true })
+    setSugeridos((previos) => ({ ...previos, [ruta]: sugerencia }))
+  }
+
+  // Solo se rellenan los campos vacíos; los que ya tienen datos piden confirmación.
+  function aplicarSugerencias(campos: CamposAfiche) {
+    const { sugerencias, avisos } = sugerenciasDeAfiche(campos, (ubicaciones.data ?? []).map((u) => u.id))
+    const conflictos: Partial<Record<RutaAfiche, Sugerencia>> = {}
+    for (const [ruta, sugerencia] of Object.entries(sugerencias) as [RutaAfiche, Sugerencia][]) {
+      if (ruta.startsWith('fechas.') && fechas.fields.length === 0) continue
+      const actual = getValues(ruta)
+      if (!actual) usarSugerencia(ruta, sugerencia)
+      else if (actual !== sugerencia.valor) conflictos[ruta] = sugerencia
+    }
+    setPendientes(conflictos)
+    setAvisosIA(avisos)
+  }
+
+  function marca(ruta: RutaAfiche) {
+    const sugerencia = sugeridos[ruta]
+    return sugerencia && watch(ruta) === sugerencia.valor ? <MarcaIA confianza={sugerencia.confianza} /> : null
+  }
+
   async function subirImagen(id: number) {
     if (!imagen) return []
     const { error } = await api.PUT('/api/eventos/{id}/imagen/', {
@@ -163,45 +184,17 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     setErrorVideo(undefined)
     setVideo(undefined)
     setValidandoVideo(false)
-    if (videoPrevio) {
-      // Al crear, elegir otro archivo (o ninguno) descarta el que ya se había subido.
-      descartarVideoPrevio(videoPrevio.id)
-      setVideoPrevio(undefined)
-    }
     if (!archivo) return
     setValidandoVideo(true)
     const error = await validarVideo(archivo)
     // Si mientras tanto se eligió otro archivo, este resultado ya no aplica.
     if (eleccion !== eleccionVideo.current) return
     setValidandoVideo(false)
-    if (error) {
-      setErrorVideo(error)
-      return
-    }
-    if (editando) {
+    if (error) setErrorVideo(error)
+    else {
       setVideo(archivo)
       setQuitarVideo(false)
-      return
     }
-    setProgresoVideo(0)
-    const subida = await subirVideoPrevio(archivo, (porcentaje) => {
-      if (eleccion === eleccionVideo.current) setProgresoVideo(porcentaje)
-    })
-    if (eleccion !== eleccionVideo.current) {
-      if (subida.video) descartarVideoPrevio(subida.video.id)
-      return
-    }
-    setProgresoVideo(undefined)
-    if (subida.video) setVideoPrevio(subida.video)
-    else setErrorVideo(subida.errores.join(' '))
-  }
-
-  const videoSugerencia = editando ? (videoActual && !video && !quitarVideo ? videoActual : undefined) : videoPrevioActual
-
-  // Si se cancela la creación, el video ya subido se descarta (el backend también limpia los que queden).
-  function cancelar() {
-    if (videoPrevio && !idCreado) descartarVideoPrevio(videoPrevio.id)
-    onCerrar()
   }
 
   async function guardarVideo(id: number) {
@@ -233,16 +226,10 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     let mensajes: string[] = []
     if (!evento && !idCreado) {
       const { data, error } = await api.POST('/api/eventos/', {
-        body: {
-          ...comunes,
-          fechas: datos.fechas.map((f) => ({ inicio: localAIso(f.inicio), fin: localAIso(f.fin) })),
-          ...(videoPrevio ? { video: videoPrevio.id } : {}),
-        },
+        body: { ...comunes, fechas: datos.fechas.map((f) => ({ inicio: localAIso(f.inicio), fin: localAIso(f.fin) })) },
       })
       id = data?.id
       setIdCreado(id)
-      // El evento ya tomó el video: no hay que subirlo otra vez ni descartarlo.
-      if (id) setVideoPrevio(undefined)
       mensajes = todosLosMensajes(error)
     } else if (evento) {
       const { error } = await api.PATCH('/api/eventos/{id}/', { params: { path: { id: evento.id } }, body: comunes })
@@ -274,7 +261,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
   }
 
   return (
-    <Modal titulo={editando ? 'Editar evento' : 'Crear evento'} onCerrar={cancelar} className="p-6 md:p-8">
+    <Modal titulo={editando ? 'Editar evento' : 'Crear evento'} onCerrar={onCerrar} className="p-6 md:p-8">
       <form onSubmit={handleSubmit(enviar)} noValidate className="flex flex-col gap-6">
         <div className="flex flex-col gap-4">
           {!editando && (
@@ -290,7 +277,9 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
             />
           )}
           <CampoTexto etiqueta="Nombre del evento" placeholder="Ej. Taller de cerámica" error={errors.nombre?.message} className={camposVoz.includes('nombre') ? 'ring-2 ring-primario rounded-control' : ''} {...registrar('nombre')} />
+          {marca('nombre')}
           <CampoTexto etiqueta="Descripción" multilinea placeholder="Describe el evento y qué incluye" error={errors.descripcion?.message} className={camposVoz.includes('descripcion') ? 'ring-2 ring-primario rounded-control' : ''} {...registrar('descripcion')} />
+          {marca('descripcion')}
           <CampoSeleccion
             etiqueta="Categoría"
             error={errors.categoria?.message}
@@ -306,11 +295,10 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
               </option>
             ))}
           </CampoSeleccion>
-          {/* MEDIA-2: sugerencia de categoría a partir del video (al crear, el recién subido; al editar, el guardado);
-              se acepta o se ignora (CA-3). */}
-          {videoSugerencia && (
+          {/* MEDIA-2: sugerencia de categoría a partir del video ya guardado; se acepta o se ignora (CA-3). */}
+          {editando && videoActual && !video && !quitarVideo && (
             <SugerenciaVideo
-              video={videoSugerencia}
+              video={videoActual}
               categoriasActivas={categorias.data ?? []}
               categoriaElegida={watch('categoria')}
               onUsar={(id) => setValue('categoria', String(id), { shouldValidate: true, shouldDirty: true })}
@@ -331,6 +319,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
               />
             )}
           />
+          {marca('ubicacion')}
           <CampoTexto etiqueta="Ubicación exacta (opcional)" placeholder="Ej. Sala de arte · Edificio C" className={camposVoz.includes('detalle_ubicacion') ? 'ring-2 ring-primario rounded-control' : ''} {...registrar('detalle_ubicacion')} />
           <CampoTexto etiqueta="Responsable" placeholder="Persona o grupo que organiza" error={errors.responsable?.message} className={camposVoz.includes('responsable') ? 'ring-2 ring-primario rounded-control' : ''} {...registrar('responsable')} />
 
@@ -352,6 +341,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
                   <CampoTexto etiqueta="Inicio" type="datetime-local" error={errors.fechas?.[i]?.inicio?.message} {...register(`fechas.${i}.inicio`)} />
                   <CampoTexto etiqueta="Fin" type="datetime-local" error={errors.fechas?.[i]?.fin?.message} {...register(`fechas.${i}.fin`)} />
                 </div>
+                {i === 0 && (marca('fechas.0.inicio') ?? marca('fechas.0.fin'))}
               </div>
             ))}
             {editando && fechas.fields.length === 0 && (
@@ -378,11 +368,47 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
             onChange={(e) => elegirImagen(e.target.files?.[0])}
             className="[&_input]:py-3 [&_input]:file:mr-3 [&_input]:file:font-semibold [&_input]:file:text-primario"
           />
+          {/* CREATE-1: el afiche adjunto se usa para prellenar y queda como imagen del evento (D6). */}
+          {!editando && (
+            <div className="flex flex-col gap-3">
+              <PrellenarAfiche archivo={imagen} onSugerencias={aplicarSugerencias} />
+              {avisosIA.length > 0 && (
+                <ul aria-label="Avisos del afiche" className="flex flex-col gap-1 text-[13px] text-texto-secundario">
+                  {avisosIA.map((aviso) => (
+                    <li key={aviso}>{aviso}</li>
+                  ))}
+                </ul>
+              )}
+              {Object.keys(pendientes).length > 0 && (
+                <div className="flex flex-col gap-2 rounded-control border border-borde p-3">
+                  <p className="text-[13px] font-semibold">El afiche sugiere otros valores para campos que ya completaste:</p>
+                  {(Object.entries(pendientes) as [RutaAfiche, Sugerencia][]).map(([ruta, sugerencia]) => (
+                    <div key={ruta} className="flex items-center justify-between gap-3 text-[13px]">
+                      <span className="min-w-0 break-words">
+                        {ETIQUETAS_AFICHE[ruta]}: «{ruta === 'ubicacion' ? (ubicaciones.data?.find((u) => String(u.id) === sugerencia.valor)?.nombre ?? sugerencia.valor) : sugerencia.valor}»
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          usarSugerencia(ruta, sugerencia)
+                          setPendientes(({ [ruta]: _usada, ...resto }) => resto)
+                        }}
+                        aria-label={`Usar sugerencia para ${ETIQUETAS_AFICHE[ruta]}`}
+                        className="shrink-0 font-semibold text-primario"
+                      >
+                        Usar sugerencia
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           <div className="flex flex-col gap-2">
             <CampoTexto
               etiqueta={editando && videoActual ? 'Cambiar video (opcional)' : 'Video corto (opcional)'}
               type="file"
-              accept="video/mp4,video/webm,video/quicktime"
+              accept="video/mp4,video/webm"
               error={errorVideo}
               onChange={(e) => elegirVideo(e.target.files?.[0])}
               disabled={progresoVideo !== undefined}
@@ -392,9 +418,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
               <p className="text-[13px] text-texto-secundario">
                 {validandoVideo
                   ? 'Revisando el video…'
-                  : editando
-                    ? 'MP4, WebM o MOV, hasta 60 segundos y 50 MB. Al guardar lo analizaremos para sugerirte una categoría; la verás al volver a editar.'
-                    : 'MP4, WebM o MOV, hasta 60 segundos y 50 MB. Lo analizaremos mientras completas el formulario para sugerirte una categoría.'}
+                  : 'MP4 o WebM, hasta 60 segundos y 50 MB. Lo analizaremos para sugerirte una categoría; podrás verla al editar el evento.'}
               </p>
             )}
             {editando && videoActual && !video && (
@@ -446,20 +470,13 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
           <AccionModal
             type="submit"
             variante="principal"
-            disabled={
-              !formState.isValid ||
-              Boolean(errorImagen) ||
-              Boolean(errorVideo) ||
-              validandoVideo ||
-              progresoVideo !== undefined ||
-              formState.isSubmitting
-            }
+            disabled={!formState.isValid || Boolean(errorImagen) || Boolean(errorVideo) || validandoVideo || formState.isSubmitting}
             icono={<CalendarPlus size={20} className="hidden md:block" />}
             className="h-11 gap-0 md:h-13 md:gap-4"
           >
             {editando ? 'Guardar cambios' : 'Crear evento'}
           </AccionModal>
-          <AccionModal onClick={cancelar} icono={<CalendarX size={20} className="hidden md:block" />} className="h-11 gap-0 md:h-13 md:gap-4">
+          <AccionModal onClick={onCerrar} icono={<CalendarX size={20} className="hidden md:block" />} className="h-11 gap-0 md:h-13 md:gap-4">
             Cancelar
           </AccionModal>
         </div>

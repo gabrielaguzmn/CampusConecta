@@ -223,12 +223,26 @@ En desarrollo, Vite reenvía `/api` y `/media` al backend en `localhost:8000` (v
 |---|---|
 | Usuario normal | En **Registro** crea una cuenta con cualquier correo. No hay que confirmarlo |
 | Publicar un evento | **Mis Eventos → Crear evento**: elige categoría y ubicación y añade una o varias fechas futuras |
+| Prellenar desde afiche | En **Crear evento**, adjunta un afiche JPG o PNG y pulsa **Prellenar desde afiche** (ver [Prellenar desde afiche](#prellenar-desde-afiche-create-1)) |
 | Feed, mapa y detalle | El evento aparece en **Feed** y **Mapa**; al abrirlo ves el detalle y puedes **reportarlo** |
 | Gestionar fechas | En **Mis Eventos**, el menú de cada evento permite editar, cancelar, finalizar, extender o eliminar |
 | Administración (si creaste la cuenta administradora) | Entra con esa cuenta: aparece el módulo **Admin** (reportes, eventos, usuarios, categorías y registro de moderación) |
 | Recuperar contraseña | En **Login → ¿Olvidaste tu contraseña?**. El correo **no se envía**: aparece impreso en la terminal del backend con el enlace; ábrelo en el navegador |
 
 Todos los correos (recuperación, ocultamiento de un evento, suspensión de una cuenta) aparecen en la terminal del backend mientras `DJANGO_DEBUG=1` y `EMAIL_BACKEND` esté vacío.
+
+### Prellenar desde afiche (CREATE-1)
+
+Al crear un evento, el usuario adjunta el afiche y pulsa **Prellenar desde afiche**. El backend (`POST /api/ia/imagenes/analizar/`, app `vision`) envía la imagen a un modelo multimodal, guarda el texto leído y lo interpreta con reglas propias. El formulario recibe **sugerencias editables** de nombre, descripción, ubicación del catálogo, fecha y hora: solo se rellenan los campos vacíos y nada se inventa. Lo que el afiche no trae queda vacío y con un aviso. El afiche se guarda además como imagen del evento.
+
+- **Proveedores:** Groq (principal) y OpenRouter (respaldo), ambos gratuitos y sin tarjeta. Si el principal falla por cuota, caída, tiempo de espera o modelo retirado, se usa el respaldo. Si fallan los dos, el usuario sigue completando el formulario a mano.
+- **Caché:** la misma imagen (huella SHA-256 de sus bytes) no vuelve a consumir cuota.
+- **Límites:** 10 análisis por minuto y 30 por día por usuario.
+- **Configuración:** variables `VISION_*`, `GROQ_*` y `OPENROUTER_*` en `backend/.env` (ver `.env.example`). Las llaves solo viven en el servidor.
+
+**Probar sin llaves (modo simulado):** pon `VISION_PROVEEDORES=fake` en `backend/.env` y reinicia el backend. El adaptador `FakeAdapter` no llama a la red: con cualquier imagen JPG o PNG devuelve el texto de un afiche de ejemplo (*Festival de Jazz Univalle, 15 de noviembre de 2027, 4:00 p.m. a 6:00 p.m., Plazoleta Central*). Las pruebas automáticas usan siempre este adaptador.
+
+**Con proveedores reales:** crea las llaves en <https://console.groq.com> y <https://openrouter.ai>. Pon en `GROQ_VISION_MODEL` y `OPENROUTER_VISION_MODEL` el id de un modelo **con visión** vigente en cada consola. Sin llave o sin modelo, ese proveedor se omite.
 
 
 
@@ -271,18 +285,6 @@ El endpoint autenticado `POST /api/voice/semantic-match/` recibe `{"text":"...",
 
 Instala PyTorch solo CPU antes de las dependencias (consulta el selector oficial de PyTorch para tu plataforma), luego ejecuta `python manage.py download_semantic_model`. El directorio `backend/semantic-model/` se ignora en Git: en despliegue debe montarse como volumen en `VOICE_SEMANTIC_MODEL_PATH`; se usa `HF_HUB_OFFLINE=1` al atender solicitudes. `VOICE_SEMANTIC_WARMUP=1` permite precargar por worker; con Gunicorn, evita `--preload` si no quieres copiar la memoria del modelo a cada worker. Evalúa con `python manage.py evaluate_intents`; la carga real del modelo y la memoria dependen del host.
 
-### Video de eventos (MEDIA-1 y MEDIA-2)
-
-El creador adjunta un video corto opcional a su evento con `PUT`, `GET` y `DELETE /api/eventos/{id}/video/` (el contrato está en `backend/openapi.yaml`). Se admite MP4, WebM o MOV de hasta 50 MB y 60 segundos (`VIDEO_MAX_MB`, `VIDEO_MAX_SEGUNDOS`). El archivo se guarda en `MEDIA_ROOT/videos/` y se sirve en `/media/`, igual que las imágenes: en producción `MEDIA_ROOT` debe ser un volumen persistente y el servidor que sirve `/media/` debe aceptar peticiones `Range` para poder adelantar el video.
-
-La clasificación corre en segundo plano, en un hilo del propio proceso (sin Celery ni colas). Se extraen 3 fotogramas con OpenCV (al 20 %, 50 % y 80 % del video) y se envían a un modelo de visión de Groq junto con las categorías **activas**; el modelo elige una o ninguna. El resultado es solo una sugerencia: nunca se asigna al evento. Variables en `backend/.env.example`:
-
-- `GROQ_API_KEY`: obligatoria para analizar. Sin ella el video se guarda igual y el análisis termina en estado `error`.
-- `GROQ_MODEL`: por defecto `qwen/qwen3.8-27b` (debe aceptar imágenes; Groq admite 3 por petición).
-- `VIDEO_CONFIANZA_MINIMA`: por defecto `0.6`. La confianza la declara el propio modelo, así que es orientativa; por debajo de este valor no se sugiere nada.
-
-Si el servidor se reinicia mientras se analiza un video, ese análisis no se reintenta: pasado el tiempo máximo (`VIDEO_ANALISIS_TIMEOUT_SEGUNDOS` + 1 minuto) el video queda en `error` al consultarlo. Los 3 fotogramas se envían a Groq; tenlo en cuenta para la política de privacidad.
-
 Con `DJANGO_DEBUG=1`, los correos no se envían: se imprimen en la terminal del backend.
 
 ---
@@ -298,7 +300,7 @@ CampusConecta/
 │   ├── cuentas/
 │   ├── eventos/
 │   ├── moderacion/
-│   ├── multimedia/
+│   ├── vision/
 │   ├── manage.py
 │   ├── requirements.txt
 │   ├── .env.example
@@ -314,5 +316,6 @@ CampusConecta/
 - `backend/cuentas/`: autenticación, usuarios y recuperación de contraseña.
 - `backend/eventos/`: eventos, ubicaciones, categorías y lógica de fechas.
 - `backend/moderacion/`: reportes, moderación y suspensión.
+- `backend/vision/`: análisis de imágenes con IA (CREATE-1): servicio común, adaptadores Groq/OpenRouter/Fake, interpretador de afiches y `POST /api/ia/imagenes/analizar/`.
 - `frontend/src/`: aplicación principal, rutas y componentes.
 - `frontend/src/lib/`: utilidades y catálogo del campus.

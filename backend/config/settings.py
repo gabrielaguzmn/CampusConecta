@@ -25,8 +25,8 @@ INSTALLED_APPS = [
     "cuentas",
     "eventos",
     "moderacion",
-    "multimedia",
     "voice_assistant",
+    "vision",
 ]
 
 MIDDLEWARE = [
@@ -88,25 +88,6 @@ USE_TZ = True
 MEDIA_ROOT = os.environ.get("MEDIA_ROOT") or str(BASE_DIR / "media")
 MEDIA_URL = "media/"
 
-# MEDIA-1, MEDIA-2: video corto del evento. Se guarda en disco (MEDIA_ROOT/videos) y su clasificación usa un modelo de
-# visión de Groq sobre 3 fotogramas extraídos con OpenCV.
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-GROQ_MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b")  # debe aceptar imágenes (máx. 3 por petición)
-GROQ_TIMEOUT_SEGUNDOS = int(os.environ.get("GROQ_TIMEOUT_SEGUNDOS", "60"))
-VIDEO_ALMACENAMIENTO = "multimedia.almacenamiento.AlmacenamientoLocal"
-VIDEO_CLASIFICADOR = "multimedia.clasificador.ClasificadorGroq"
-VIDEO = {
-    "MAX_BYTES": int(os.environ.get("VIDEO_MAX_MB", "50")) * 1024 * 1024,
-    "MAX_SEGUNDOS": int(os.environ.get("VIDEO_MAX_SEGUNDOS", "60")),
-    # Tiempo máximo del análisis; pasado este plazo (más un minuto) el video queda en «error».
-    "ANALISIS_TIMEOUT_SEGUNDOS": int(os.environ.get("VIDEO_ANALISIS_TIMEOUT_SEGUNDOS", "600")),
-    # Confianza mínima (0 a 1) para sugerir una categoría; por debajo, el resultado no es concluyente. La confianza la
-    # declara el propio modelo, así que es orientativa: ajústala viendo resultados reales.
-    "CONFIANZA_MINIMA": float(os.environ.get("VIDEO_CONFIANZA_MINIMA", "0.6")),
-    # El análisis corre en un hilo del mismo proceso, sin infraestructura nueva. Las pruebas lo hacen síncrono.
-    "ANALISIS_EN_HILO": True,
-}
-
 CORS_ALLOWED_ORIGINS = lista_env("CORS_ALLOWED_ORIGINS")
 
 # G-17: página del frontend que recibe ?uid=...&token=... del enlace de recuperación.
@@ -144,7 +125,8 @@ SPECTACULAR_SETTINGS = {
         "EstadoFechaEnum": "eventos.models.ESTADOS",
         "EstadoCasoEnum": "moderacion.models.CasoReporte.ESTADOS",
         "NormaEnum": "moderacion.normas.Norma",
-        "EstadoVideoEnum": "multimedia.models.VideoEvento.ESTADOS",
+        "ConfianzaEnum": "vision.interpretadores.afiche.CONFIANZAS",
+        "EstadoSugerenciaEnum": "vision.interpretadores.afiche.ESTADOS_SUGERENCIA",
     },
 }
 
@@ -167,3 +149,17 @@ MAILERS = {
         },
     }
 }
+
+# CREATE-1 (arquitectura A, C3/C4/C10): análisis de afiches con un modelo multimodal externo.
+# Las llaves viven solo en el entorno del servidor; sin llave, el proveedor se omite y el usuario sigue en manual.
+# Proveedores en orden de uso: el primero es el principal y los demás, respaldo. "fake" no llama a la red.
+VISION_PROVEEDORES = lista_env("VISION_PROVEEDORES") or ["groq", "openrouter"]
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+GROQ_VISION_MODEL = os.environ.get("GROQ_VISION_MODEL", "")
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+OPENROUTER_VISION_MODEL = os.environ.get("OPENROUTER_VISION_MODEL", "")
+VISION_TIMEOUT_SECONDS = float(os.environ.get("VISION_TIMEOUT_SECONDS") or 15)
+VISION_THROTTLE_MINUTE = int(os.environ.get("VISION_THROTTLE_MINUTE") or 10)
+VISION_THROTTLE_DAY = int(os.environ.get("VISION_THROTTLE_DAY") or 30)
+# Protección contra imágenes gigantes (bombas de descompresión): 25 megapíxeles.
+VISION_MAX_PIXELES = int(os.environ.get("VISION_MAX_PIXELES") or 25_000_000)
