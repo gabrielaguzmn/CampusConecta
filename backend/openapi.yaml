@@ -1013,7 +1013,7 @@ paths:
     put:
       operationId: eventos_video_update
       description: |-
-        MVP3 · video corto opcional del evento: MP4 o WebM, 50 MB y 60 segundos como máximo. Solo el creador.
+        MVP3 · video corto opcional del evento: MP4, WebM o MOV, 50 MB y 60 segundos como máximo. Solo el creador.
         Guarda el archivo y responde de inmediato con el video en estado `pendiente`; la clasificación del tipo
         de actividad corre en segundo plano y no bloquea la publicación. Si ya había un video, lo reemplaza y
         reinicia la clasificación. Si el archivo no cumple los límites responde 400 con { "video": ["mensaje"] }.
@@ -1260,8 +1260,52 @@ paths:
                 items:
                   $ref: '#/components/schemas/Ubicacion'
           description: ''
+  /api/voice/semantic-health/:
+    get:
+      operationId: voice_semantic_health_retrieve
+      tags:
+      - voice
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/voice/semantic-match/:
+    post:
+      operationId: voice_semantic_match_create
+      tags:
+      - voice
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SemanticMatchRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SemanticMatchRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SemanticMatchRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
 components:
   schemas:
+    CandidateIntentsEnum:
+      enum:
+      - OPEN_MAP
+      - OPEN_FEED
+      - OPEN_MY_EVENTS
+      - CREATE_EVENT
+      type: string
+      description: |-
+        * `OPEN_MAP` - OPEN_MAP
+        * `OPEN_FEED` - OPEN_FEED
+        * `OPEN_MY_EVENTS` - OPEN_MY_EVENTS
+        * `CREATE_EVENT` - CREATE_EVENT
     Caso:
       type: object
       description: 'ADMIN-2 · criterio 1: un caso por evento con todos sus reportes.'
@@ -1425,8 +1469,8 @@ components:
         video:
           allOf:
           - $ref: '#/components/schemas/VideoEvento'
-          nullable: true
           readOnly: true
+          nullable: true
         enlace_externo:
           oneOf:
           - type: string
@@ -1576,8 +1620,8 @@ components:
         video:
           allOf:
           - $ref: '#/components/schemas/VideoEvento'
-          nullable: true
           readOnly: true
+          nullable: true
         enlace_externo:
           oneOf:
           - type: string
@@ -1740,6 +1784,18 @@ components:
     NullEnum:
       enum:
       - null
+    PageEnum:
+      enum:
+      - MAP
+      - FEED
+      - MY_EVENTS
+      - CREATE_EVENT
+      type: string
+      description: |-
+        * `MAP` - MAP
+        * `FEED` - FEED
+        * `MY_EVENTS` - MY_EVENTS
+        * `CREATE_EVENT` - CREATE_EVENT
     PatchedCasoActualizacionRequest:
       type: object
       description: ADMIN-2 · criterios 2 y 3. Al pasar a "revisado" se decide si el
@@ -1931,6 +1987,22 @@ components:
           type: string
       required:
       - causa
+    SemanticMatchRequest:
+      type: object
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 200
+        page:
+          $ref: '#/components/schemas/PageEnum'
+        candidate_intents:
+          type: array
+          items:
+            $ref: '#/components/schemas/CandidateIntentsEnum'
+      required:
+      - page
+      - text
     SolicitudRecuperacionRequest:
       type: object
       properties:
@@ -2135,17 +2207,15 @@ components:
         tipo_actividad:
           type: string
           nullable: true
-          readOnly: true
           description: Nombre legible del tipo de actividad (p. ej. «Taller»). Es
-            null mientras el estado no sea `listo` y también si la clasificación
-            no fue concluyente.
+            null mientras el estado no sea `listo` y también si la clasificación no
+            fue concluyente.
+          readOnly: true
         confianza:
           type: number
           format: double
-          minimum: 0
-          maximum: 1
-          nullable: true
           readOnly: true
+          nullable: true
       required:
       - confianza
       - estado

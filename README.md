@@ -271,6 +271,18 @@ El endpoint autenticado `POST /api/voice/semantic-match/` recibe `{"text":"...",
 
 Instala PyTorch solo CPU antes de las dependencias (consulta el selector oficial de PyTorch para tu plataforma), luego ejecuta `python manage.py download_semantic_model`. El directorio `backend/semantic-model/` se ignora en Git: en despliegue debe montarse como volumen en `VOICE_SEMANTIC_MODEL_PATH`; se usa `HF_HUB_OFFLINE=1` al atender solicitudes. `VOICE_SEMANTIC_WARMUP=1` permite precargar por worker; con Gunicorn, evita `--preload` si no quieres copiar la memoria del modelo a cada worker. Evalúa con `python manage.py evaluate_intents`; la carga real del modelo y la memoria dependen del host.
 
+### Video de eventos (MEDIA-1 y MEDIA-2)
+
+El creador adjunta un video corto opcional a su evento con `PUT`, `GET` y `DELETE /api/eventos/{id}/video/` (el contrato está en `backend/openapi.yaml`). Se admite MP4, WebM o MOV de hasta 50 MB y 60 segundos (`VIDEO_MAX_MB`, `VIDEO_MAX_SEGUNDOS`). El archivo se guarda en `MEDIA_ROOT/videos/` y se sirve en `/media/`, igual que las imágenes: en producción `MEDIA_ROOT` debe ser un volumen persistente y el servidor que sirve `/media/` debe aceptar peticiones `Range` para poder adelantar el video.
+
+La clasificación corre en segundo plano, en un hilo del propio proceso (sin Celery ni colas). Se extraen 3 fotogramas con OpenCV (al 20 %, 50 % y 80 % del video) y se envían a un modelo de visión de Groq junto con las categorías **activas**; el modelo elige una o ninguna. El resultado es solo una sugerencia: nunca se asigna al evento. Variables en `backend/.env.example`:
+
+- `GROQ_API_KEY`: obligatoria para analizar. Sin ella el video se guarda igual y el análisis termina en estado `error`.
+- `GROQ_MODEL`: por defecto `qwen/qwen3.8-27b` (debe aceptar imágenes; Groq admite 3 por petición).
+- `VIDEO_CONFIANZA_MINIMA`: por defecto `0.6`. La confianza la declara el propio modelo, así que es orientativa; por debajo de este valor no se sugiere nada.
+
+Si el servidor se reinicia mientras se analiza un video, ese análisis no se reintenta: pasado el tiempo máximo (`VIDEO_ANALISIS_TIMEOUT_SEGUNDOS` + 1 minuto) el video queda en `error` al consultarlo. Los 3 fotogramas se envían a Groq; tenlo en cuenta para la política de privacidad.
+
 Con `DJANGO_DEBUG=1`, los correos no se envían: se imprimen en la terminal del backend.
 
 ---
@@ -286,6 +298,7 @@ CampusConecta/
 │   ├── cuentas/
 │   ├── eventos/
 │   ├── moderacion/
+│   ├── multimedia/
 │   ├── manage.py
 │   ├── requirements.txt
 │   ├── .env.example
