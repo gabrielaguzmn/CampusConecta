@@ -603,11 +603,11 @@ export interface paths {
          */
         get: operations["eventos_video_retrieve"];
         /**
-         * @description MEDIA-1: video corto opcional del evento (MP4 o WebM, 50 MB y 60 segundos como máximo; límites
-         *     provisionales). Solo el creador. Guarda el archivo y responde de inmediato con el video en estado
-         *     `pendiente`; el análisis (MEDIA-2) corre en segundo plano y no bloquea la publicación. Si ya había un
-         *     video, lo reemplaza, descarta la sugerencia anterior y analiza el nuevo. Si el archivo no cumple los
-         *     límites responde 400 con { "video": ["mensaje"] }.
+         * @description MEDIA-1: video corto opcional del evento (MP4, WebM o MOV, 50 MB y 60 segundos como máximo). Solo el
+         *     creador. Guarda el archivo y responde de inmediato con el video en estado `pendiente`; el análisis
+         *     (MEDIA-2) corre en segundo plano y no bloquea la publicación. Si ya había un video, lo reemplaza, descarta
+         *     la sugerencia anterior y analiza el nuevo. Si el archivo no cumple los límites responde 400 con
+         *     { "video": ["mensaje"] }.
          */
         put: operations["eventos_video_update"];
         post?: never;
@@ -758,10 +758,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/videos/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description MEDIA-2 · CA-2 y CA-3: sube el video al crear un evento, antes de publicarlo, para que la categoría se sugiera
+         *     mientras se llena el formulario. Responde de inmediato con el video en estado `pendiente` y lo analiza en
+         *     segundo plano. Al crear el evento se envía su `id` en el campo `video`. Mismas validaciones que
+         *     PUT /api/eventos/{id}/video/: si el archivo no cumple los límites responde 400 con { "video": ["mensaje"] }.
+         */
+        post: operations["videos_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/videos/{id}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description MEDIA-2: estado del análisis y categoría sugerida de un video aún sin evento. Solo quien lo subió; 404 si no
+         *     existe o ya pertenece a un evento (desde ahí se consulta con GET /api/eventos/{id}/video/).
+         */
+        get: operations["videos_retrieve"];
+        put?: never;
+        post?: never;
+        /** @description Descarta un video aún sin evento: quien lo subió eligió otro o canceló la creación. */
+        delete: operations["videos_destroy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/semantic-health/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["voice_semantic_health_retrieve"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/semantic-match/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["voice_semantic_match_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description * `OPEN_MAP` - OPEN_MAP
+         *     * `OPEN_FEED` - OPEN_FEED
+         *     * `OPEN_MY_EVENTS` - OPEN_MY_EVENTS
+         *     * `CREATE_EVENT` - CREATE_EVENT
+         * @enum {string}
+         */
+        CandidateIntentsEnum: "OPEN_MAP" | "OPEN_FEED" | "OPEN_MY_EVENTS" | "CREATE_EVENT";
         /** @description ADMIN-2 · criterio 1: un caso por evento con todos sus reportes. */
         Caso: {
             readonly id: number;
@@ -856,6 +939,8 @@ export interface components {
             enlace_externo?: string;
             contacto?: string;
             fechas: components["schemas"]["FechaEntradaRequest"][];
+            /** @description Id del video subido con POST /api/videos/ (opcional). */
+            video?: number | null;
         };
         /** @description Información básica del pin (INTERACTIVITY-2 · criterio 1); el detalle completo está en GET eventos/{id}/. */
         EventoMapa: {
@@ -947,6 +1032,14 @@ export interface components {
         NormaEnum: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
         /** @enum {unknown} */
         NullEnum: null;
+        /**
+         * @description * `MAP` - MAP
+         *     * `FEED` - FEED
+         *     * `MY_EVENTS` - MY_EVENTS
+         *     * `CREATE_EVENT` - CREATE_EVENT
+         * @enum {string}
+         */
+        PageEnum: "MAP" | "FEED" | "MY_EVENTS" | "CREATE_EVENT";
         /** @description ADMIN-2 · criterios 2 y 3. Al pasar a "revisado" se decide si el evento se oculta; si se oculta, con su motivo. */
         PatchedCasoActualizacionRequest: {
             estado?: components["schemas"]["EstadoCasoEnum"];
@@ -1017,6 +1110,11 @@ export interface components {
         ReporteEntradaRequest: {
             causa: components["schemas"]["NormaEnum"];
             detalles?: string;
+        };
+        SemanticMatchRequest: {
+            text: string;
+            page: components["schemas"]["PageEnum"];
+            candidate_intents?: components["schemas"]["CandidateIntentsEnum"][];
         };
         SolicitudRecuperacionRequest: {
             /** Format: email */
@@ -1096,6 +1194,20 @@ export interface components {
         };
         /** @description MEDIA-1 y MEDIA-2: video del evento y categoría que sugiere su análisis. */
         VideoEvento: {
+            /** Format: uri */
+            readonly url: string;
+            readonly estado: components["schemas"]["EstadoVideoEnum"];
+            /** @description Categoría activa del catálogo que sugiere el análisis del video. Es null mientras el estado no sea `listo` y también si el análisis no fue concluyente. Nunca se asigna sola al evento (MEDIA-2). */
+            readonly categoria_sugerida: components["schemas"]["Categoria"] | null;
+            /** Format: double */
+            readonly confianza: number | null;
+        };
+        /**
+         * @description MEDIA-2 · CA-2 y CA-3: video subido al crear un evento, antes de publicarlo. Su `id` se envía al crear el
+         *     evento (campo `video`) para asociarlo.
+         */
+        VideoPrevio: {
+            readonly id: number;
             /** Format: uri */
             readonly url: string;
             readonly estado: components["schemas"]["EstadoVideoEnum"];
@@ -2297,6 +2409,112 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Ubicacion"][];
                 };
+            };
+        };
+    };
+    videos_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["VideoRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoPrevio"];
+                };
+            };
+        };
+    };
+    videos_retrieve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoPrevio"];
+                };
+            };
+        };
+    };
+    videos_destroy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No response body */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    voice_semantic_health_retrieve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No response body */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    voice_semantic_match_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SemanticMatchRequest"];
+                "application/x-www-form-urlencoded": components["schemas"]["SemanticMatchRequest"];
+                "multipart/form-data": components["schemas"]["SemanticMatchRequest"];
+            };
+        };
+        responses: {
+            /** @description No response body */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

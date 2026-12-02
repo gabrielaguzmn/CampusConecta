@@ -34,21 +34,69 @@ def _eliminar_objeto(nombre):
         registro.exception("No se pudo eliminar el video %s del almacenamiento.", nombre)
 
 
+def _guardar_archivo(archivo, carpeta):
+    """Sube el archivo (ya validado con `validacion.validar_video`) y devuelve su nombre y su tipo de contenido."""
+    ext = validacion.extension(archivo)
+    tipo = validacion.FORMATOS[ext][0]
+    nombre = f"videos/{carpeta}/{uuid.uuid4().hex}.{ext}"
+    try:
+        almacenamiento().subir(archivo, nombre, tipo)
+    except Exception:
+        registro.exception("No se pudo guardar el video en %s.", carpeta)
+        raise AlmacenamientoNoDisponible()
+    return nombre, tipo
+
+
+def subir_video_previo(usuario, archivo):
+    """MEDIA-2 · CA-2 y CA-3: al crear un evento, el video se sube y se analiza antes de publicarlo, para sugerir la
+    categoría mientras se llena el formulario. Queda sin evento hasta que `asociar_video` lo une al evento que se
+    publica. Va dentro de una transacción; el análisis se programa al confirmarla."""
+    nombre, tipo = _guardar_archivo(archivo, f"usuario-{usuario.pk}")
+    try:
+        video = VideoEvento.objects.create(creador=usuario, archivo=nombre, tipo_contenido=tipo)
+    except Exception:
+        _eliminar_objeto(nombre)
+        raise
+    transaction.on_commit(lambda: lanzar_analisis(video.pk, video.token))
+    return video
+
+
+def videos_previos_de(usuario):
+    """Videos que `usuario` subió para un evento que aún no publica."""
+    return VideoEvento.objects.filter(creador=usuario, evento__isnull=True)
+
+
+def asociar_video(video, evento):
+    """El evento recién publicado toma el video que se subió antes (ya analizado o en análisis: no se repite)."""
+    video.evento = evento
+    video.save(update_fields=["evento"])
+
+
+def quitar_video_previo(video):
+    """El creador cambió de video o canceló la creación del evento antes de publicarlo."""
+    nombre = video.archivo
+    video.delete()
+    transaction.on_commit(lambda: _eliminar_objeto(nombre))
+
+
+def limpiar_videos_huerfanos(horas):
+    """Borra los videos subidos para un evento que nunca se publicó, con más de `horas` de antigüedad. Devuelve cuántos."""
+    limite = timezone.now() - timedelta(hours=horas)
+    huerfanos = list(VideoEvento.objects.filter(evento__isnull=True, subido_en__lt=limite))
+    for video in huerfanos:
+        quitar_video_previo(video)
+    return len(huerfanos)
+
+
 def reemplazar_video(evento, archivo):
     """MEDIA-1 · CA-1 y CA-3. Guarda el archivo (ya validado con `validacion.validar_video`), deja el video en
     «pendiente» y programa su análisis cuando la transacción se confirme. Si el evento ya tenía video lo reemplaza:
     se descarta la sugerencia anterior (MEDIA-2 · CA-6) y se borra el archivo viejo. Va dentro de una transacción."""
-    ext = validacion.extension(archivo)
-    tipo = validacion.FORMATOS[ext][0]
-    nombre = f"videos/evento-{evento.pk}/{uuid.uuid4().hex}.{ext}"
-    try:
-        almacenamiento().subir(archivo, nombre, tipo)
-    except Exception:
-        registro.exception("No se pudo guardar el video del evento %s.", evento.pk)
-        raise AlmacenamientoNoDisponible()
+    nombre, tipo = _guardar_archivo(archivo, f"evento-{evento.pk}")
     video = VideoEvento.objects.filter(evento=evento).first() or VideoEvento(evento=evento)
     archivo_previo = video.archivo
     try:
+        video.creador_id = evento.creador_id
         video.archivo, video.tipo_contenido = nombre, tipo
         video.estado, video.tipo_actividad, video.confianza = VideoEvento.PENDIENTE, None, None
         video.detalle_analisis = {}

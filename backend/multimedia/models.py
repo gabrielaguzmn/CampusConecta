@@ -1,11 +1,16 @@
 import uuid
 
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
 
 class VideoEvento(models.Model):
-    """MEDIA-1: el video corto opcional de un evento (uno por evento). MEDIA-2: resultado de su clasificación."""
+    """MEDIA-1: el video corto opcional de un evento (uno por evento). MEDIA-2: resultado de su clasificación.
+
+    Al crear un evento, el video se sube y se analiza ANTES de publicarlo, para sugerir la categoría mientras se llena
+    el formulario (MEDIA-2 · CA-2 y CA-3): en ese lapso no tiene `evento` y lo identifica su `creador`. Al publicar, el
+    evento lo toma; los que nunca se asocian los borra el comando `limpiar_videos_huerfanos`."""
 
     PENDIENTE = "pendiente"
     PROCESANDO = "procesando"
@@ -19,7 +24,11 @@ class VideoEvento(models.Model):
     ]
 
     evento = models.OneToOneField(
-        "eventos.Evento", on_delete=models.CASCADE, related_name="video"
+        "eventos.Evento", on_delete=models.CASCADE, related_name="video", null=True, blank=True
+    )
+    # Quien lo subió: solo esa persona lo consulta o lo asocia a su evento mientras no tiene evento.
+    creador = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+", null=True, blank=True
     )
     archivo = models.CharField(max_length=255)
     tipo_contenido = models.CharField(max_length=50)

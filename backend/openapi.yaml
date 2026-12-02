@@ -1013,11 +1013,11 @@ paths:
     put:
       operationId: eventos_video_update
       description: |-
-        MEDIA-1: video corto opcional del evento (MP4 o WebM, 50 MB y 60 segundos como máximo; límites
-        provisionales). Solo el creador. Guarda el archivo y responde de inmediato con el video en estado
-        `pendiente`; el análisis de la categoría de actividad (MEDIA-2) corre en segundo plano y no bloquea la
-        publicación. Si ya había un video, lo reemplaza, descarta la sugerencia anterior y analiza el nuevo. Si el
-        archivo no cumple los límites responde 400 con { "video": ["mensaje"] }.
+        MEDIA-1: video corto opcional del evento (MP4, WebM o MOV, 50 MB y 60 segundos como máximo). Solo el
+        creador. Guarda el archivo y responde de inmediato con el video en estado `pendiente`; el análisis
+        (MEDIA-2) corre en segundo plano y no bloquea la publicación. Si ya había un video, lo reemplaza, descarta
+        la sugerencia anterior y analiza el nuevo. Si el archivo no cumple los límites responde 400 con
+        { "video": ["mensaje"] }.
       parameters:
       - in: path
         name: id
@@ -1043,7 +1043,8 @@ paths:
           description: ''
     delete:
       operationId: eventos_video_destroy
-      description: 'MEDIA-1: quitar el video del evento (y su sugerencia). Solo el creador.'
+      description: 'MEDIA-1: quitar el video del evento (y su sugerencia). Solo el
+        creador.'
       parameters:
       - in: path
         name: id
@@ -1261,6 +1262,71 @@ paths:
                 items:
                   $ref: '#/components/schemas/Ubicacion'
           description: ''
+  /api/videos/:
+    post:
+      operationId: videos_create
+      description: |-
+        MEDIA-2 · CA-2 y CA-3: sube el video al crear un evento, antes de publicarlo, para que la categoría se sugiera
+        mientras se llena el formulario. Responde de inmediato con el video en estado `pendiente` y lo analiza en
+        segundo plano. Al crear el evento se envía su `id` en el campo `video`. Mismas validaciones que
+        PUT /api/eventos/{id}/video/: si el archivo no cumple los límites responde 400 con { "video": ["mensaje"] }.
+      tags:
+      - videos
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/VideoRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VideoPrevio'
+          description: ''
+  /api/videos/{id}/:
+    get:
+      operationId: videos_retrieve
+      description: |-
+        MEDIA-2: estado del análisis y categoría sugerida de un video aún sin evento. Solo quien lo subió; 404 si no
+        existe o ya pertenece a un evento (desde ahí se consulta con GET /api/eventos/{id}/video/).
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - videos
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VideoPrevio'
+          description: ''
+    delete:
+      operationId: videos_destroy
+      description: 'Descarta un video aún sin evento: quien lo subió eligió otro o
+        canceló la creación.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - videos
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
   /api/voice/semantic-health/:
     get:
       operationId: voice_semantic_health_retrieve
@@ -1558,6 +1624,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/FechaEntradaRequest'
+        video:
+          type: integer
+          writeOnly: true
+          nullable: true
+          description: Id del video subido con POST /api/videos/ (opcional).
       required:
       - categoria
       - descripcion
@@ -2194,8 +2265,8 @@ components:
       - nombre
     VideoEvento:
       type: object
-      description: 'MEDIA-1 y MEDIA-2: video del evento y categoría que sugiere
-        su análisis.'
+      description: 'MEDIA-1 y MEDIA-2: video del evento y categoría que sugiere su
+        análisis.'
       properties:
         url:
           type: string
@@ -2209,10 +2280,10 @@ components:
           allOf:
           - $ref: '#/components/schemas/Categoria'
           nullable: true
+          description: Categoría activa del catálogo que sugiere el análisis del video.
+            Es null mientras el estado no sea `listo` y también si el análisis no
+            fue concluyente. Nunca se asigna sola al evento (MEDIA-2).
           readOnly: true
-          description: Categoría activa del catálogo que sugiere el análisis del video (p. ej. «Taller»). Es
-            null mientras el estado no sea `listo` y también si el análisis no fue concluyente. Nunca se asigna
-            sola al evento (MEDIA-2).
         confianza:
           type: number
           format: double
@@ -2222,6 +2293,42 @@ components:
       - categoria_sugerida
       - confianza
       - estado
+      - url
+    VideoPrevio:
+      type: object
+      description: |-
+        MEDIA-2 · CA-2 y CA-3: video subido al crear un evento, antes de publicarlo. Su `id` se envía al crear el
+        evento (campo `video`) para asociarlo.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        url:
+          type: string
+          format: uri
+          readOnly: true
+        estado:
+          allOf:
+          - $ref: '#/components/schemas/EstadoVideoEnum'
+          readOnly: true
+        categoria_sugerida:
+          allOf:
+          - $ref: '#/components/schemas/Categoria'
+          nullable: true
+          description: Categoría activa del catálogo que sugiere el análisis del video.
+            Es null mientras el estado no sea `listo` y también si el análisis no
+            fue concluyente. Nunca se asigna sola al evento (MEDIA-2).
+          readOnly: true
+        confianza:
+          type: number
+          format: double
+          readOnly: true
+          nullable: true
+      required:
+      - categoria_sugerida
+      - confianza
+      - estado
+      - id
       - url
     VideoRequest:
       type: object
