@@ -21,17 +21,17 @@ async function enviar(url: string, archivo: File) {
 }
 
 export async function analizarImagen(archivo: File): Promise<{ data?: ResultadoAnalisisImagen; error?: string[] }> {
-  let respuesta = await enviar(`${baseUrl}/api/vision/analizar-imagen/`, archivo)
-  if (respuesta.status === 401 && tokens.refresh() && (await renovar())) {
-    respuesta = await enviar(`${baseUrl}/api/vision/analizar-imagen/`, archivo)
-  }
-  let cuerpo: unknown
   try {
-    cuerpo = await respuesta.json()
+    let respuesta = await enviar(`${baseUrl}/api/vision/analizar-imagen/`, archivo)
+    if (respuesta.status === 401 && tokens.refresh() && (await renovar())) {
+      respuesta = await enviar(`${baseUrl}/api/vision/analizar-imagen/`, archivo)
+    }
+    const cuerpo = await respuesta.json().catch(() => undefined)
+    if (respuesta.ok) return { data: cuerpo as ResultadoAnalisisImagen }
+    const mensajes = todosLosMensajes(cuerpo)
+    return { error: mensajes.length ? mensajes : ['No se pudo analizar la imagen. Puedes elegir la categoría manualmente.'] }
   } catch {
-    cuerpo = undefined
+    // La sugerencia es opcional: una caída de red nunca debe impedir publicar manualmente.
+    return { error: ['No se pudo analizar la imagen. Puedes elegir la categoría manualmente.'] }
   }
-  if (respuesta.ok) return { data: cuerpo as ResultadoAnalisisImagen }
-  const mensajes = todosLosMensajes(cuerpo)
-  return { error: mensajes.length ? mensajes : ['No se pudo analizar la imagen. Puedes elegir la categoría manualmente.'] }
 }
