@@ -25,6 +25,7 @@ INSTALLED_APPS = [
     "cuentas",
     "eventos",
     "moderacion",
+    "multimedia",
     "voice_assistant",
 ]
 
@@ -87,6 +88,25 @@ USE_TZ = True
 MEDIA_ROOT = os.environ.get("MEDIA_ROOT") or str(BASE_DIR / "media")
 MEDIA_URL = "media/"
 
+# MEDIA-1, MEDIA-2: video corto del evento. Se guarda en disco (MEDIA_ROOT/videos) y su clasificación usa un modelo de
+# visión de Groq sobre 3 fotogramas extraídos con OpenCV.
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b")  # debe aceptar imágenes (máx. 3 por petición)
+GROQ_TIMEOUT_SEGUNDOS = int(os.environ.get("GROQ_TIMEOUT_SEGUNDOS", "60"))
+VIDEO_ALMACENAMIENTO = "multimedia.almacenamiento.AlmacenamientoLocal"
+VIDEO_CLASIFICADOR = "multimedia.clasificador.ClasificadorGroq"
+VIDEO = {
+    "MAX_BYTES": int(os.environ.get("VIDEO_MAX_MB", "50")) * 1024 * 1024,
+    "MAX_SEGUNDOS": int(os.environ.get("VIDEO_MAX_SEGUNDOS", "60")),
+    # Tiempo máximo del análisis; pasado este plazo (más un minuto) el video queda en «error».
+    "ANALISIS_TIMEOUT_SEGUNDOS": int(os.environ.get("VIDEO_ANALISIS_TIMEOUT_SEGUNDOS", "600")),
+    # Confianza mínima (0 a 1) para sugerir una categoría; por debajo, el resultado no es concluyente. La confianza la
+    # declara el propio modelo, así que es orientativa: ajústala viendo resultados reales.
+    "CONFIANZA_MINIMA": float(os.environ.get("VIDEO_CONFIANZA_MINIMA", "0.6")),
+    # El análisis corre en un hilo del mismo proceso, sin infraestructura nueva. Las pruebas lo hacen síncrono.
+    "ANALISIS_EN_HILO": True,
+}
+
 CORS_ALLOWED_ORIGINS = lista_env("CORS_ALLOWED_ORIGINS")
 
 # G-17: página del frontend que recibe ?uid=...&token=... del enlace de recuperación.
@@ -124,6 +144,7 @@ SPECTACULAR_SETTINGS = {
         "EstadoFechaEnum": "eventos.models.ESTADOS",
         "EstadoCasoEnum": "moderacion.models.CasoReporte.ESTADOS",
         "NormaEnum": "moderacion.normas.Norma",
+        "EstadoVideoEnum": "multimedia.models.VideoEvento.ESTADOS",
     },
 }
 

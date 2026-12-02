@@ -151,7 +151,11 @@ class AdminEventosView(generics.ListAPIView):
         return super().get(request, *args, **kwargs)
 
     def get_queryset(self):
-        eventos = Evento.objects.select_related("categoria", "ubicacion").prefetch_related("fechas").order_by("-pk")
+        eventos = (
+            Evento.objects.select_related("categoria", "ubicacion", "video__tipo_actividad")
+            .prefetch_related("fechas")
+            .order_by("-pk")
+        )
         oculto = self.request.query_params.get("oculto")
         if oculto not in (None, "true", "false"):
             raise ValidationError({"oculto": "Debe ser 'true' o 'false'."})
@@ -168,7 +172,11 @@ def fecha_bloqueada(pk):
 
 
 def respuesta_admin(request, evento):
-    evento = Evento.objects.select_related("categoria", "ubicacion").prefetch_related("fechas").get(pk=evento.pk)
+    evento = (
+        Evento.objects.select_related("categoria", "ubicacion", "video__tipo_actividad")
+        .prefetch_related("fechas")
+        .get(pk=evento.pk)
+    )
     return Response(EventoSerializer(evento, context={"request": request}).data)
 
 

@@ -5,6 +5,7 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from eventos.models import ESTADOS, Categoria, Evento, Fecha, Ubicacion
+from multimedia.serializers import VideoEventoSerializer
 
 
 class CategoriaSerializer(serializers.ModelSerializer):
@@ -50,13 +51,15 @@ class EventoSerializer(serializers.ModelSerializer):
     categoria = CategoriaSerializer()
     ubicacion = UbicacionSerializer()
     fechas = FechaSerializer(many=True)
+    # MEDIA-1: null si el evento no tiene video (CA-5).
+    video = VideoEventoSerializer(read_only=True, allow_null=True)
 
     class Meta:
         model = Evento
         fields = [
             "id", "nombre", "categoria", "descripcion", "responsable", "ubicacion", "detalle_ubicacion",
-            "cupo", "imagen", "enlace_externo", "contacto", "oculto", "norma_ocultamiento", "explicacion_ocultamiento",
-            "fechas",
+            "cupo", "imagen", "video", "enlace_externo", "contacto", "oculto", "norma_ocultamiento",
+            "explicacion_ocultamiento", "fechas",
         ]
 
 
@@ -73,12 +76,13 @@ class EventoPublicoSerializer(serializers.ModelSerializer):
     categoria = CategoriaSerializer()
     ubicacion = UbicacionSerializer()
     fechas = FechaPublicaSerializer(many=True)
+    video = VideoEventoSerializer(read_only=True, allow_null=True)
 
     class Meta:
         model = Evento
         fields = [
             "id", "nombre", "categoria", "descripcion", "responsable", "ubicacion", "detalle_ubicacion",
-            "cupo", "imagen", "enlace_externo", "contacto", "fechas",
+            "cupo", "imagen", "video", "enlace_externo", "contacto", "fechas",
         ]
 
 

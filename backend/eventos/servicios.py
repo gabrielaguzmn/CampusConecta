@@ -2,6 +2,7 @@
 la plataforma, pero la fila se conserva para que el registro de moderación (RF-034) siga apuntando a ella."""
 
 from eventos.models import PROXIMA
+from multimedia import servicios as servicios_video
 
 
 def eliminar_fecha(fecha):
@@ -12,6 +13,7 @@ def eliminar_fecha(fecha):
 def eliminar_evento(evento):
     """Retira el evento y todas sus fechas."""
     evento.fechas.update(eliminado=True)
+    servicios_video.eliminar_con_evento(evento)  # MEDIA-1 · CA-6: el video se retira con el evento
     if evento.imagen:
         evento.imagen.delete(save=False)
         evento.imagen = None

@@ -73,7 +73,7 @@ def eventos_visibles(estado=None):
     """Feed, mapa y detalle: solo lo vigente y no moderado, con sus fechas no ocultas (RF-032)."""
     return (
         Evento.objects.visibles(estado=estado)
-        .select_related("categoria", "ubicacion")
+        .select_related("categoria", "ubicacion", "video__tipo_actividad")
         .prefetch_related(prefetch_fechas(oculta=False))
     )
 
@@ -88,7 +88,11 @@ def eventos_visibles(estado=None):
 
 
 def respuesta_evento(request, evento, codigo=status.HTTP_200_OK):
-    evento = Evento.objects.select_related("categoria", "ubicacion").prefetch_related(prefetch_fechas()).get(pk=evento.pk)
+    evento = (
+        Evento.objects.select_related("categoria", "ubicacion", "video__tipo_actividad")
+        .prefetch_related(prefetch_fechas())
+        .get(pk=evento.pk)
+    )
     # Con `request` en el contexto, `imagen` es una URL absoluta, igual que en "Mis eventos".
     return Response(EventoSerializer(evento, context={"request": request}).data, status=codigo)
 
@@ -294,7 +298,11 @@ class MisEventosView(generics.ListAPIView):
             raise ValidationError({"vista": "Debe ser 'vigentes' o 'historial'."})
         eventos = Evento.objects.filter(creador=self.request.user)
         eventos = eventos.vigentes() if vista == "vigentes" else eventos.historial()
-        return eventos.select_related("categoria", "ubicacion").prefetch_related(prefetch_fechas()).order_by("pk")
+        return (
+            eventos.select_related("categoria", "ubicacion", "video__tipo_actividad")
+            .prefetch_related(prefetch_fechas())
+            .order_by("pk")
+        )
 
 
 # --- Fechas ---
