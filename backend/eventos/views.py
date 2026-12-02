@@ -35,7 +35,7 @@ from eventos.serializers import (
 )
 from moderacion import servicios as servicios_moderacion
 from vision.models import AnalisisIA
-from vision.servicios import ImagenInvalida, analizar_moderacion, requiere_retencion
+from vision.servicios import analizar_moderacion, requiere_retencion
 
 
 def evento_propio(request, pk):
@@ -283,11 +283,7 @@ class VerificarImagenView(APIView):
 
 def verificar_imagen_evento(evento):
     """Actualiza el estado desde el archivo recibido; el cliente no aporta huellas ni resultados."""
-    try:
-        huella, analisis = analizar_moderacion(evento.imagen)
-    except ImagenInvalida as error:
-        raise ValidationError({"imagen": str(error)})
-
+    huella, analisis = analizar_moderacion(evento.imagen)
     evento.imagen_huella = huella
     if analisis.estado != AnalisisIA.COMPLETADO:
         evento.verificacion_imagen = "pendiente"
