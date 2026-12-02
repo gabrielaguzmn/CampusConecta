@@ -21,9 +21,17 @@ NIVELES = ("UNKNOWN", "VERY_UNLIKELY", "UNLIKELY", "POSSIBLE", "LIKELY", "VERY_L
 _CATEGORIAS_MODERACION = ("adult", "spoof", "medical", "violence", "racy")
 
 
+class ImagenInvalida(Exception):
+    """Imagen que no cumple el formato o límites aceptados por los flujos de visión."""
+
+
 def analizar_moderacion(archivo):
     """Flujo de moderación existente, conservado junto a la sugerencia de categoría."""
-    contenido = procesar_imagen(archivo)
+    try:
+        contenido = procesar_imagen(archivo)
+    except ValidationError as error:
+        detalle = error.detail.get("imagen", ["La imagen no es válida."])
+        raise ImagenInvalida(str(detalle[0])) from error
     huella = huella_sha256(contenido)
     version = f"groq:{settings.GROQ_MODEL}|openrouter:{settings.OPENROUTER_MODEL}|prompt:{settings.VISION['PROMPT_VERSION']}"
     with transaction.atomic():
