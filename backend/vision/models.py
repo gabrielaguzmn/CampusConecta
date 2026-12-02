@@ -28,6 +28,7 @@ class AnalisisIA(models.Model):
     huella = models.CharField(max_length=64)
     operacion = models.CharField(max_length=20, choices=OPERACIONES)
     # Proveedor y modelo, p. ej. "groq:<modelo>"; si cambia el modelo configurado, se vuelve a analizar.
+    proveedor = models.CharField(max_length=50)
     version_modelo = models.CharField(max_length=200)
     estado = models.CharField(max_length=12, choices=ESTADOS, default=PENDIENTE)
     resultado = models.JSONField(null=True, blank=True)

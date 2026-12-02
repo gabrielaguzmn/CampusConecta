@@ -127,7 +127,14 @@ def analizar(datos: bytes, operaciones: list[str], proveedores: list[ProveedorVi
         # espera aquí y, al entrar, encuentra el resultado ya guardado.
         candados = {}
         for op in faltan:
-            fila, _ = AnalisisIA.objects.get_or_create(huella=huella, operacion=op, version_modelo=versiones[0])
+            fila, _ = AnalisisIA.objects.get_or_create(
+                huella=huella,
+                operacion=op,
+                version_modelo=versiones[0],
+                defaults={
+                    "proveedor": proveedores[0].nombre,
+                },
+            )
             candados[op] = AnalisisIA.objects.select_for_update().get(pk=fila.pk)
         resultados.update(_completados(huella, faltan, versiones))
         faltan = [op for op in faltan if op not in resultados]
@@ -162,6 +169,7 @@ def analizar(datos: bytes, operaciones: list[str], proveedores: list[ProveedorVi
                             "codigo_error": "",
                             "intentos": 1,
                             "completado_en": ahora,
+                            "proveedor": proveedor.nombre,
                         },
                     )
                 resultados[op] = obtenido[op]
