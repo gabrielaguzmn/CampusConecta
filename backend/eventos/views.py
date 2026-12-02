@@ -8,7 +8,7 @@ from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.parsers import MultiPartParser
+from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -29,9 +29,13 @@ from eventos.serializers import (
     ImagenSerializer,
     UbicacionMapaSerializer,
     UbicacionSerializer,
+    VerificacionPendienteSerializer,
     intervalos,
     se_solapan,
 )
+from moderacion import servicios as servicios_moderacion
+from vision.models import AnalisisIA
+from vision.servicios import ImagenInvalida, analizar_moderacion, requiere_retencion
 
 
 def evento_propio(request, pk):
@@ -73,7 +77,7 @@ def eventos_visibles(estado=None):
     """Feed, mapa y detalle: solo lo vigente y no moderado, con sus fechas no ocultas (RF-032)."""
     return (
         Evento.objects.visibles(estado=estado)
-        .select_related("categoria", "ubicacion")
+        .select_related("categoria", "ubicacion", "video__tipo_actividad")
         .prefetch_related(prefetch_fechas(oculta=False))
     )
 
@@ -88,7 +92,11 @@ def eventos_visibles(estado=None):
 
 
 def respuesta_evento(request, evento, codigo=status.HTTP_200_OK):
-    evento = Evento.objects.select_related("categoria", "ubicacion").prefetch_related(prefetch_fechas()).get(pk=evento.pk)
+    evento = (
+        Evento.objects.select_related("categoria", "ubicacion", "video__tipo_actividad")
+        .prefetch_related(prefetch_fechas())
+        .get(pk=evento.pk)
+    )
     # Con `request` en el contexto, `imagen` es una URL absoluta, igual que en "Mis eventos".
     return Response(EventoSerializer(evento, context={"request": request}).data, status=codigo)
 
@@ -135,6 +143,8 @@ class UbicacionesView(generics.ListAPIView):
 
 
 class EventosView(APIView):
+    parser_classes = [JSONParser, MultiPartParser]
+
     @extend_schema(
         parameters=[
             OpenApiParameter("categoria", int, description="Id de la categoría (DISPLAY-2 · criterio 1)"),
@@ -159,23 +169,35 @@ class EventosView(APIView):
         eventos = eventos.order_by("-pk")
         return Response(EventoPublicoSerializer(eventos, many=True, context={"request": request}).data)
 
-    @extend_schema(request=EventoCreacionSerializer, responses={201: EventoSerializer})
+    @extend_schema(
+        request=EventoCreacionSerializer,
+        responses={201: EventoSerializer, 503: VerificacionPendienteSerializer},
+    )
     def post(self, request):
-        """PUBLICATION-1: crear y publicar un evento con una o varias fechas."""
-        serializer = EventoCreacionSerializer(data=request.data)
+        """PUBLICATION-1, MOD-1: verificar la imagen antes de que el evento sea visible."""
+        serializer = EventoCreacionSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         evento = serializer.save(creador=request.user)
+        if evento.imagen:
+            analisis, error = verificar_imagen_evento(evento)
+            if error:
+                return respuesta_analisis_pendiente(request, evento)
         return respuesta_evento(request, evento, status.HTTP_201_CREATED)
 
 
 class EventoView(APIView):
+    parser_classes = [JSONParser, MultiPartParser]
+
     @extend_schema(responses=EventoPublicoSerializer)
     def get(self, request, pk):
         """INTERACTIVITY-2 · criterio 2, INTERACTIVITY-3: detalle completo. G-38: misma regla que el feed; si no, 404."""
         evento = get_object_or_404(eventos_visibles(), pk=pk)
         return Response(EventoPublicoSerializer(evento, context={"request": request}).data)
 
-    @extend_schema(request=EventoEdicionSerializer, responses=EventoSerializer)
+    @extend_schema(
+        request=EventoEdicionSerializer,
+        responses={200: EventoSerializer, 503: VerificacionPendienteSerializer},
+    )
     @transaction.atomic
     def patch(self, request, pk):
         """G-30: editar los datos del evento."""
@@ -184,7 +206,15 @@ class EventoView(APIView):
         exigir_vigente(evento)
         serializer = EventoEdicionSerializer(evento, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        imagen_nueva = serializer.validated_data.get("imagen")
+        imagen_anterior = evento.imagen
         serializer.save()
+        if imagen_nueva:
+            if imagen_anterior and imagen_anterior.name != evento.imagen.name:
+                transaction.on_commit(lambda: imagen_anterior.delete(save=False))
+            _, error = verificar_imagen_evento(evento)
+            if error:
+                return respuesta_analisis_pendiente(request, evento)
         return respuesta_evento(request, evento)
 
     @extend_schema(responses={204: None})
@@ -204,7 +234,7 @@ class EventoView(APIView):
 class EventoImagenView(APIView):
     parser_classes = [MultiPartParser]
 
-    @extend_schema(request=ImagenSerializer, responses=EventoSerializer)
+    @extend_schema(request=ImagenSerializer, responses={200: EventoSerializer, 503: VerificacionPendienteSerializer})
     @transaction.atomic
     def put(self, request, pk):
         """RF-010: imagen opcional del evento (JPG o PNG, 5 MB como máximo)."""
@@ -215,7 +245,11 @@ class EventoImagenView(APIView):
         serializer.is_valid(raise_exception=True)
         evento.imagen.delete(save=False)
         evento.imagen = serializer.validated_data["imagen"]
-        evento.save(update_fields=["imagen"])
+        evento.verificacion_imagen = "pendiente"
+        evento.save(update_fields=["imagen", "verificacion_imagen"])
+        _, error = verificar_imagen_evento(evento)
+        if error:
+            return respuesta_analisis_pendiente(request, evento)
         return respuesta_evento(request, evento)
 
     @extend_schema(responses=EventoSerializer)
@@ -226,8 +260,59 @@ class EventoImagenView(APIView):
         exigir_vigente(evento)
         evento.imagen.delete(save=False)
         evento.imagen = None
-        evento.save(update_fields=["imagen"])
+        evento.imagen_huella = ""
+        evento.verificacion_imagen = "aprobada"
+        evento.save(update_fields=["imagen", "imagen_huella", "verificacion_imagen"])
         return respuesta_evento(request, evento)
+
+
+class VerificarImagenView(APIView):
+    @extend_schema(request=None, responses={200: EventoSerializer, 503: VerificacionPendienteSerializer})
+    @transaction.atomic
+    def post(self, request, pk):
+        """E4: reintentar el análisis de la imagen pendiente, solo por el creador."""
+        evento = evento_propio(request, pk)
+        rechazar_si_oculto(evento)
+        if not evento.imagen:
+            raise Conflicto("El evento no tiene una imagen para verificar.", code="imagen_ausente")
+        _, error = verificar_imagen_evento(evento)
+        if error:
+            return respuesta_analisis_pendiente(request, evento)
+        return respuesta_evento(request, evento)
+
+
+def verificar_imagen_evento(evento):
+    """Actualiza el estado desde el archivo recibido; el cliente no aporta huellas ni resultados."""
+    try:
+        huella, analisis = analizar_moderacion(evento.imagen)
+    except ImagenInvalida as error:
+        raise ValidationError({"imagen": str(error)})
+
+    evento.imagen_huella = huella
+    if analisis.estado != AnalisisIA.COMPLETADO:
+        evento.verificacion_imagen = "pendiente"
+        evento.save(update_fields=["imagen_huella", "verificacion_imagen"])
+        return analisis, True
+
+    if requiere_retencion(analisis.resultado):
+        servicios_moderacion.retener_automaticamente(evento, analisis)
+    else:
+        evento.verificacion_imagen = "aprobada"
+        evento.save(update_fields=["imagen_huella", "verificacion_imagen"])
+    return analisis, False
+
+
+def respuesta_analisis_pendiente(request, evento):
+    evento = Evento.objects.select_related("categoria", "ubicacion").prefetch_related(prefetch_fechas()).get(pk=evento.pk)
+    return Response(
+        {
+            "detail": "No pudimos verificar la imagen. El evento sigue sin publicarse; puedes reintentar.",
+            "evento_id": evento.pk,
+            "verificacion_imagen": evento.verificacion_imagen,
+            "puede_reintentar": True,
+        },
+        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
 
 
 class EventoFechasView(APIView):
@@ -294,7 +379,11 @@ class MisEventosView(generics.ListAPIView):
             raise ValidationError({"vista": "Debe ser 'vigentes' o 'historial'."})
         eventos = Evento.objects.filter(creador=self.request.user)
         eventos = eventos.vigentes() if vista == "vigentes" else eventos.historial()
-        return eventos.select_related("categoria", "ubicacion").prefetch_related(prefetch_fechas()).order_by("pk")
+        return (
+            eventos.select_related("categoria", "ubicacion", "video__tipo_actividad")
+            .prefetch_related(prefetch_fechas())
+            .order_by("pk")
+        )
 
 
 # --- Fechas ---

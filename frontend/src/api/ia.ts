@@ -1,7 +1,10 @@
-import { api, mensajeDeError } from './client'
-import type { components } from './schema'
+import { baseUrl, fetchConSesion, mensajeDeError } from './client'
 
-export type CamposAfiche = components['schemas']['CamposAfiche']
+type SugerenciaTexto = { valor: string | null; confianza?: 'alta' | 'media' | 'baja'; estado?: 'no_identificado' }
+type SugerenciaFecha = { valor: string | null; confianza?: 'alta' | 'media' | 'baja'; estado?: 'no_identificado'; anio_inferido?: boolean; rango?: boolean }
+type SugerenciaHora = { valor: { inicio: string; fin: string | null } | null; confianza?: 'alta' | 'media' | 'baja'; estado?: 'no_identificado' }
+type SugerenciaUbicacion = { valor: { id: number; nombre: string } | null; confianza?: 'alta' | 'media' | 'baja'; estado?: 'no_identificado' }
+export type CamposAfiche = { titulo: SugerenciaTexto; fecha: SugerenciaFecha; hora: SugerenciaHora; ubicacion: SugerenciaUbicacion; descripcion: SugerenciaTexto }
 
 export type ResultadoAfiche =
   | { tipo: 'exito'; campos: CamposAfiche }
@@ -19,19 +22,15 @@ export const MENSAJE_LIMITE = 'Alcanzaste el límite de análisis de afiches. In
 // cambiar un byte cambia la huella y gasta cuota del proveedor.
 export async function analizarAfiche(archivo: File): Promise<ResultadoAfiche> {
   try {
-    const { data, error, response } = await api.POST('/api/ia/imagenes/analizar/', {
-      body: { imagen: archivo as unknown as string, operaciones: ['ocr'] },
-      bodySerializer: () => {
-        const datos = new FormData()
-        datos.append('imagen', archivo)
-        datos.append('operaciones', 'ocr')
-        return datos
-      },
-    })
-    if (data?.ocr) return { tipo: 'exito', campos: data.ocr.campos }
+    const datos = new FormData()
+    datos.append('imagen', archivo)
+    datos.append('operaciones', 'ocr')
+    const response = await fetchConSesion(new Request(`${baseUrl}/api/ia/imagenes/analizar/`, { method: 'POST', body: datos }))
+    const resultado = await response.json().catch(() => undefined) as { ocr?: { campos: CamposAfiche } } | undefined
+    if (resultado?.ocr) return { tipo: 'exito', campos: resultado.ocr.campos }
     if (response.status === 429) return { tipo: 'limite', mensaje: MENSAJE_LIMITE }
     if (response.status >= 500) return { tipo: 'manual', mensaje: MENSAJE_MANUAL }
-    return { tipo: 'error', mensaje: mensajeDeError(error) ?? 'No se pudo analizar la imagen.' }
+    return { tipo: 'error', mensaje: mensajeDeError(resultado) ?? 'No se pudo analizar la imagen.' }
   } catch {
     return { tipo: 'manual', mensaje: MENSAJE_MANUAL }
   }

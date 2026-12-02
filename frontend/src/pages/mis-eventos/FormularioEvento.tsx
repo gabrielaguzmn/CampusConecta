@@ -9,7 +9,15 @@ import type { CamposAfiche } from '../../api/ia'
 import { AsistenteVoz, type CampoVoz } from '../../components/AsistenteVoz'
 import { useCategorias, useUbicaciones } from '../../api/queries'
 import type { components } from '../../api/schema'
-import { subirVideo, useVideoEvento, validarVideo } from '../../api/video'
+import {
+  descartarVideoPrevio,
+  subirVideo,
+  subirVideoPrevio,
+  useVideoEvento,
+  useVideoPrevio,
+  validarVideo,
+  type VideoPrevio,
+} from '../../api/video'
 import { SugerenciaVideo } from '../../components/VideoEvento'
 import { AccionModal } from '../../components/AccionModal'
 import { CampoSeleccion } from '../../components/CampoSeleccion'
@@ -81,9 +89,12 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
   const ubicaciones = useUbicaciones()
   const [imagen, setImagen] = useState<File>()
   const [errorImagen, setErrorImagen] = useState<string>()
-  // MEDIA-1 · video corto opcional: se valida al elegirlo y se sube después de guardar el evento, con su progreso.
-  // Al editar también se puede quitar (CA-3); se quita al guardar, como los demás cambios.
+  // MEDIA-1 · video corto opcional, validado al elegirlo. Al CREAR se sube en ese momento (POST /api/videos/) para que
+  // la categoría se sugiera mientras se llena el formulario (MEDIA-2 · CA-2 y CA-3) y se asocia al publicar. Al EDITAR
+  // se sube, se reemplaza o se quita (CA-3) al guardar, como los demás cambios.
   const [video, setVideo] = useState<File>()
+  const [videoPrevio, setVideoPrevio] = useState<VideoPrevio>()
+  const videoPrevioActual = useVideoPrevio(videoPrevio)
   const [quitarVideo, setQuitarVideo] = useState(false)
   const [errorVideo, setErrorVideo] = useState<string>()
   const [validandoVideo, setValidandoVideo] = useState(false)
@@ -93,13 +104,15 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
   // Si el evento se creó pero falló la subida de la imagen o del video, reintentar no debe crearlo otra vez.
   const [idCreado, setIdCreado] = useState<number>()
   const [errores, setErrores] = useState<string[]>([])
+  const [mensajeVerificacion, setMensajeVerificacion] = useState<string>()
+  const [verificacionPendiente, setVerificacionPendiente] = useState(false)
+  const [reintentandoVerificacion, setReintentandoVerificacion] = useState(false)
   const [camposVoz, setCamposVoz] = useState<string[]>([])
-    // CREATE-1: valores sugeridos por la IA (para marcarlos), sugerencias no aplicadas porque el campo ya tenía datos
-  // y avisos de lo que el afiche no traía.
+  // CREATE-1: sugerencias del afiche y valores pendientes de confirmación del usuario.
   const [sugeridos, setSugeridos] = useState<Partial<Record<RutaAfiche, Sugerencia>>>({})
   const [pendientes, setPendientes] = useState<Partial<Record<RutaAfiche, Sugerencia>>>({})
   const [avisosIA, setAvisosIA] = useState<string[]>([])
-  const { register, control, watch, handleSubmit, formState, getValues, setValue } = useForm<Datos>({
+  const { register, control, watch, setValue, handleSubmit, formState, getValues } = useForm<Datos>({
     resolver: zodResolver(useMemo(() => crearEsquema(editando), [editando])),
     mode: 'onChange',
     defaultValues: valoresIniciales(evento),
@@ -146,7 +159,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     setSugeridos((previos) => ({ ...previos, [ruta]: sugerencia }))
   }
 
-  // Solo se rellenan los campos vacíos; los que ya tienen datos piden confirmación.
+  // Solo se rellenan los campos vacíos; los que ya contienen información quedan para confirmación.
   function aplicarSugerencias(campos: CamposAfiche) {
     const { sugerencias, avisos } = sugerenciasDeAfiche(campos, (ubicaciones.data ?? []).map((u) => u.id))
     const conflictos: Partial<Record<RutaAfiche, Sugerencia>> = {}
@@ -165,18 +178,21 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     return sugerencia && watch(ruta) === sugerencia.valor ? <MarcaIA confianza={sugerencia.confianza} /> : null
   }
 
-  async function subirImagen(id: number) {
-    if (!imagen) return []
-    const { error } = await api.PUT('/api/eventos/{id}/imagen/', {
-      params: { path: { id } },
-      body: { imagen: imagen as unknown as string },
-      bodySerializer: () => {
-        const datos = new FormData()
-        datos.append('imagen', imagen)
-        return datos
-      },
+  function datosEventoMultipart(comunes: Record<string, unknown>, fechas?: { inicio: string; fin: string }[]) {
+    const formData = new FormData()
+    Object.entries(comunes).forEach(([campo, valor]) => {
+      if (valor !== null && valor !== undefined) formData.append(campo, String(valor))
     })
-    return error ? todosLosMensajes(error) : []
+    if (fechas) formData.append('fechas', JSON.stringify(fechas))
+    if (imagen) formData.append('imagen', imagen)
+    if (videoPrevio) formData.append('video', String(videoPrevio.id))
+    return formData
+  }
+
+  function idEventoDeError(error: unknown): number | undefined {
+    if (!error || typeof error !== 'object') return undefined
+    const id = (error as { evento_id?: unknown }).evento_id
+    return typeof id === 'number' ? id : undefined
   }
 
   async function elegirVideo(archivo?: File) {
@@ -184,17 +200,52 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     setErrorVideo(undefined)
     setVideo(undefined)
     setValidandoVideo(false)
+    if (videoPrevio) {
+      // Al crear, elegir otro archivo (o ninguno) descarta el que ya se había subido.
+      descartarVideoPrevio(videoPrevio.id)
+      setVideoPrevio(undefined)
+    }
     if (!archivo) return
     setValidandoVideo(true)
     const error = await validarVideo(archivo)
     // Si mientras tanto se eligió otro archivo, este resultado ya no aplica.
     if (eleccion !== eleccionVideo.current) return
     setValidandoVideo(false)
-    if (error) setErrorVideo(error)
-    else {
+    if (error) {
+      setErrorVideo(error)
+      return
+    }
+    if (editando) {
       setVideo(archivo)
       setQuitarVideo(false)
+      return
     }
+    setProgresoVideo(0)
+    const subida = await subirVideoPrevio(archivo, (porcentaje) => {
+      if (eleccion === eleccionVideo.current) setProgresoVideo(porcentaje)
+    })
+    if (eleccion !== eleccionVideo.current) {
+      if (subida.video) descartarVideoPrevio(subida.video.id)
+      return
+    }
+    setProgresoVideo(undefined)
+    if (subida.video) setVideoPrevio(subida.video)
+    else setErrorVideo(subida.errores.join(' '))
+  }
+
+  const videoSugerencia = editando ? (videoActual && !video && !quitarVideo ? videoActual : undefined) : videoPrevioActual
+
+  async function refrescarEvento(id: number) {
+    cliente.removeQueries({ queryKey: ['video', id] })
+    await Promise.all(['mis-eventos', 'eventos', 'mapa', 'evento'].map((clave) => cliente.invalidateQueries({ queryKey: [clave] })))
+  }
+
+  // Si se cancela la creación, el video ya subido se descarta (el backend también limpia los que queden).
+  function cancelar() {
+    if (videoPrevio && !idCreado) descartarVideoPrevio(videoPrevio.id)
+    const id = evento?.id ?? idCreado
+    if (id) void refrescarEvento(id)
+    onCerrar()
   }
 
   async function guardarVideo(id: number) {
@@ -211,6 +262,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
 
   async function enviar(datos: Datos) {
     setErrores([])
+    setMensajeVerificacion(undefined)
     const comunes = {
       nombre: datos.nombre,
       descripcion: datos.descripcion,
@@ -225,15 +277,57 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
     let id = evento?.id ?? idCreado
     let mensajes: string[] = []
     if (!evento && !idCreado) {
-      const { data, error } = await api.POST('/api/eventos/', {
-        body: { ...comunes, fechas: datos.fechas.map((f) => ({ inicio: localAIso(f.inicio), fin: localAIso(f.fin) })) },
-      })
+      const fechasEnvio = datos.fechas.map((f) => ({ inicio: localAIso(f.inicio), fin: localAIso(f.fin) }))
+      const cuerpo = {
+        ...comunes,
+        fechas: fechasEnvio,
+        ...(videoPrevio ? { video: videoPrevio.id } : {}),
+        ...(imagen ? { imagen: imagen as unknown as string } : {}),
+      }
+      const opciones = imagen
+        ? { body: cuerpo as never, bodySerializer: () => datosEventoMultipart(comunes, fechasEnvio) }
+        : { body: cuerpo }
+      const { data, error, response } = await api.POST('/api/eventos/', opciones)
       id = data?.id
+      if (response.status === 503) id = id ?? idEventoDeError(error)
       setIdCreado(id)
+      // El evento ya tomó el video: no hay que subirlo otra vez ni descartarlo.
+      if (id) setVideoPrevio(undefined)
       mensajes = todosLosMensajes(error)
+      if (response.status === 503 && id) {
+        setVerificacionPendiente(true)
+        setErrores(['No pudimos verificar la imagen. El evento sigue sin publicarse; puedes reintentar.'])
+        return
+      }
+      if (data?.verificacion_imagen === 'retenida') {
+        setMensajeVerificacion('Tu evento quedó pendiente de revisión. Te avisaremos cuando termine la revisión.')
+        return
+      }
+      if (data?.verificacion_imagen === 'pendiente') {
+        setVerificacionPendiente(true)
+        setErrores(['No pudimos verificar la imagen. El evento sigue sin publicarse; puedes reintentar.'])
+        return
+      }
     } else if (evento) {
-      const { error } = await api.PATCH('/api/eventos/{id}/', { params: { path: { id: evento.id } }, body: comunes })
+      const parametros = { params: { path: { id: evento.id } } }
+      const resultado = imagen
+        ? await api.PATCH('/api/eventos/{id}/', {
+            ...parametros,
+            body: { ...comunes, imagen: imagen as unknown as string } as never,
+            bodySerializer: () => datosEventoMultipart(comunes),
+          })
+        : await api.PATCH('/api/eventos/{id}/', { ...parametros, body: comunes })
+      const { error } = resultado
       mensajes = todosLosMensajes(error)
+      if (resultado.response.status === 503) {
+        setVerificacionPendiente(true)
+        setErrores(['No pudimos verificar la imagen. El evento sigue sin publicarse; puedes reintentar.'])
+        return
+      }
+      if (imagen && resultado.data?.verificacion_imagen === 'retenida') {
+        setMensajeVerificacion('La nueva imagen quedó pendiente de revisión. El evento no aparece en el feed ni en el mapa.')
+        return
+      }
       // PUBLICATION-3 · criterio 2: solo se envían las fechas que cambiaron; las demás no se tocan.
       for (const f of datos.fechas) {
         const original = evento.fechas.find((o) => o.id === f.id)
@@ -246,23 +340,53 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
         mensajes.push(...todosLosMensajes(errorFecha))
       }
     }
-    if (id && !mensajes.length) mensajes = await subirImagen(id)
     if (id && !mensajes.length) mensajes = await guardarVideo(id)
     if (id) {
       // RNF-005: los cambios se ven en la siguiente consulta de Mis Eventos, el feed y el mapa.
-      cliente.removeQueries({ queryKey: ['video', id] })
-      await Promise.all(['mis-eventos', 'eventos', 'mapa', 'evento'].map((clave) => cliente.invalidateQueries({ queryKey: [clave] })))
+      await refrescarEvento(id)
     }
     if (mensajes.length && !evento && id) {
       mensajes = ['El evento ya se publicó, pero falta un archivo. Corrígelo y vuelve a intentarlo, o cierra y agrégalo luego desde «Editar».', ...mensajes]
     }
     if (mensajes.length) setErrores(mensajes)
+    else if (!evento) setMensajeVerificacion('Evento publicado correctamente.')
     else onCerrar()
   }
 
+  async function reintentarVerificacion() {
+    const id = evento?.id ?? idCreado
+    if (!id) return
+    setReintentandoVerificacion(true)
+    setErrores([])
+    const { data, error } = await api.POST('/api/eventos/{id}/verificar-imagen/', { params: { path: { id } } })
+    setReintentandoVerificacion(false)
+    if (error || !data) {
+      setErrores(todosLosMensajes(error).length ? todosLosMensajes(error) : ['No pudimos verificar la imagen. Intenta de nuevo.'])
+      return
+    }
+    setVerificacionPendiente(false)
+    await refrescarEvento(id)
+    if (data.verificacion_imagen === 'retenida') {
+      setMensajeVerificacion('Tu evento quedó pendiente de revisión. Te avisaremos cuando termine la revisión.')
+      return
+    }
+    onCerrar()
+  }
+
   return (
-    <Modal titulo={editando ? 'Editar evento' : 'Crear evento'} onCerrar={onCerrar} className="p-6 md:p-8">
+    <Modal titulo={editando ? 'Editar evento' : 'Crear evento'} onCerrar={cancelar} className="p-6 md:p-8">
       <form onSubmit={handleSubmit(enviar)} noValidate className="flex flex-col gap-6">
+        {mensajeVerificacion && (
+          <div role="status" className="rounded-control bg-badge p-4 text-sm text-texto">
+            <p>{mensajeVerificacion}</p>
+            <button type="button" onClick={cancelar} className="mt-3 font-semibold text-primario">Entendido</button>
+          </div>
+        )}
+        {verificacionPendiente && (
+          <button type="button" disabled={reintentandoVerificacion} onClick={reintentarVerificacion} className="self-start text-sm font-semibold text-primario disabled:opacity-60">
+            {reintentandoVerificacion ? 'Verificando imagen…' : 'Reintentar verificación'}
+          </button>
+        )}
         <div className="flex flex-col gap-4">
           {!editando && (
             <AsistenteVoz
@@ -295,10 +419,11 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
               </option>
             ))}
           </CampoSeleccion>
-          {/* MEDIA-2: sugerencia de categoría a partir del video ya guardado; se acepta o se ignora (CA-3). */}
-          {editando && videoActual && !video && !quitarVideo && (
+          {/* MEDIA-2: sugerencia de categoría a partir del video (al crear, el recién subido; al editar, el guardado);
+              se acepta o se ignora (CA-3). */}
+          {videoSugerencia && (
             <SugerenciaVideo
-              video={videoActual}
+              video={videoSugerencia}
               categoriasActivas={categorias.data ?? []}
               categoriaElegida={watch('categoria')}
               onUsar={(id) => setValue('categoria', String(id), { shouldValidate: true, shouldDirty: true })}
@@ -368,15 +493,13 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
             onChange={(e) => elegirImagen(e.target.files?.[0])}
             className="[&_input]:py-3 [&_input]:file:mr-3 [&_input]:file:font-semibold [&_input]:file:text-primario"
           />
-          {/* CREATE-1: el afiche adjunto se usa para prellenar y queda como imagen del evento (D6). */}
+          {/* CREATE-1: el afiche adjunto prellena valores editables y se conserva como imagen del evento. */}
           {!editando && (
             <div className="flex flex-col gap-3">
               <PrellenarAfiche archivo={imagen} onSugerencias={aplicarSugerencias} />
               {avisosIA.length > 0 && (
                 <ul aria-label="Avisos del afiche" className="flex flex-col gap-1 text-[13px] text-texto-secundario">
-                  {avisosIA.map((aviso) => (
-                    <li key={aviso}>{aviso}</li>
-                  ))}
+                  {avisosIA.map((aviso) => <li key={aviso}>{aviso}</li>)}
                 </ul>
               )}
               {Object.keys(pendientes).length > 0 && (
@@ -408,7 +531,7 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
             <CampoTexto
               etiqueta={editando && videoActual ? 'Cambiar video (opcional)' : 'Video corto (opcional)'}
               type="file"
-              accept="video/mp4,video/webm"
+              accept="video/mp4,video/webm,video/quicktime"
               error={errorVideo}
               onChange={(e) => elegirVideo(e.target.files?.[0])}
               disabled={progresoVideo !== undefined}
@@ -418,7 +541,9 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
               <p className="text-[13px] text-texto-secundario">
                 {validandoVideo
                   ? 'Revisando el video…'
-                  : 'MP4 o WebM, hasta 60 segundos y 50 MB. Lo analizaremos para sugerirte una categoría; podrás verla al editar el evento.'}
+                  : editando
+                    ? 'MP4, WebM o MOV, hasta 60 segundos y 50 MB. Al guardar lo analizaremos para sugerirte una categoría; la verás al volver a editar.'
+                    : 'MP4, WebM o MOV, hasta 60 segundos y 50 MB. Lo analizaremos mientras completas el formulario para sugerirte una categoría.'}
               </p>
             )}
             {editando && videoActual && !video && (
@@ -470,13 +595,22 @@ export function FormularioEvento({ evento, onCerrar }: { evento?: Evento; onCerr
           <AccionModal
             type="submit"
             variante="principal"
-            disabled={!formState.isValid || Boolean(errorImagen) || Boolean(errorVideo) || validandoVideo || formState.isSubmitting}
+            disabled={
+              !formState.isValid ||
+              Boolean(mensajeVerificacion) ||
+              verificacionPendiente ||
+              Boolean(errorImagen) ||
+              Boolean(errorVideo) ||
+              validandoVideo ||
+              progresoVideo !== undefined ||
+              formState.isSubmitting
+            }
             icono={<CalendarPlus size={20} className="hidden md:block" />}
             className="h-11 gap-0 md:h-13 md:gap-4"
           >
             {editando ? 'Guardar cambios' : 'Crear evento'}
           </AccionModal>
-          <AccionModal onClick={onCerrar} icono={<CalendarX size={20} className="hidden md:block" />} className="h-11 gap-0 md:h-13 md:gap-4">
+          <AccionModal onClick={cancelar} icono={<CalendarX size={20} className="hidden md:block" />} className="h-11 gap-0 md:h-13 md:gap-4">
             Cancelar
           </AccionModal>
         </div>

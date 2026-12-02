@@ -3,7 +3,9 @@ cuando corresponde, envía el correo (RNF-007) una vez confirmada la transacció
 
 from django.db import transaction
 
+from config.excepciones import Conflicto
 from eventos import servicios as servicios_eventos
+from eventos.models import IMAGEN_APROBADA, IMAGEN_RETENIDA
 from moderacion import correos
 from moderacion.models import CasoReporte
 from moderacion.models import RegistroModeracion as Registro
@@ -18,6 +20,67 @@ def _registrar(administrador, accion, anterior, posterior, reportes=(), **campos
     )
     registro.reportes.set(reportes)
     return registro
+
+
+@transaction.atomic
+def retener_automaticamente(evento, analisis):
+    """Registra una retención del sistema sin crear un usuario o Reporte ficticio."""
+    anterior = evento.verificacion_imagen
+    evento.verificacion_imagen = IMAGEN_RETENIDA
+    evento.imagen_huella = analisis.huella
+    evento.save(update_fields=["verificacion_imagen", "imagen_huella"])
+
+    caso, creado = CasoReporte.objects.get_or_create(
+        evento=evento,
+        defaults={"retencion_automatica": True},
+    )
+    actualizaciones = []
+    if not caso.retencion_automatica:
+        caso.retencion_automatica = True
+        actualizaciones.append("retencion_automatica")
+    if not creado and caso.estado == CasoReporte.REVISADO:
+        caso.estado = CasoReporte.PENDIENTE
+        caso.decision_ocultar = None
+        actualizaciones.extend(["estado", "decision_ocultar"])
+    if actualizaciones:
+        caso.save(update_fields=actualizaciones)
+
+    return _registrar(
+        None,
+        Registro.RETENER,
+        anterior,
+        IMAGEN_RETENIDA,
+        evento=evento,
+        cuenta_afectada=evento.creador,
+        analisis=analisis,
+    )
+
+
+@transaction.atomic
+def aprobar_retencion(administrador, caso):
+    """Aprueba una retención automática conservando análisis, caso y registro previo."""
+    evento = caso.evento
+    if not caso.retencion_automatica or evento.verificacion_imagen != IMAGEN_RETENIDA:
+        raise Conflicto("El caso ya no tiene una retención automática pendiente.", code="retencion_resuelta")
+
+    retencion = Registro.objects.filter(
+        evento=evento, tipo_accion=Registro.RETENER, analisis__isnull=False
+    ).order_by("-fecha_hora", "-pk").first()
+    anterior = evento.verificacion_imagen
+    evento.verificacion_imagen = IMAGEN_APROBADA
+    evento.save(update_fields=["verificacion_imagen"])
+    caso.estado = CasoReporte.REVISADO
+    caso.decision_ocultar = False
+    caso.save(update_fields=["estado", "decision_ocultar"])
+    return _registrar(
+        administrador,
+        Registro.APROBAR,
+        anterior,
+        IMAGEN_APROBADA,
+        evento=evento,
+        cuenta_afectada=evento.creador,
+        analisis=retencion.analisis if retencion else None,
+    )
 
 
 @transaction.atomic

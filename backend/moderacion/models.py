@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import models
+from django.db.models import Q
 
 from moderacion.normas import Norma
 
@@ -18,6 +19,7 @@ class CasoReporte(models.Model):
     estado = models.CharField(max_length=20, choices=ESTADOS, default=PENDIENTE)
     # RF-031: en "revisado" el administrador decide si el evento se oculta o no.
     decision_ocultar = models.BooleanField(null=True, blank=True)
+    retencion_automatica = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["pk"]
@@ -53,11 +55,23 @@ class RegistroModeracion(models.Model):
     SUSPENDER = "suspender"
     REACTIVAR = "reactivar"
     ELIMINAR = "eliminar"
+    RETENER = "retener"
+    APROBAR = "aprobar"
     # TODO(PENDIENTE G-34: si también se registran cambios de categorías y de rol administrador)
-    ACCIONES = [(OCULTAR, "Ocultar"), (RESTAURAR, "Restaurar"), (SUSPENDER, "Suspender"), (REACTIVAR, "Reactivar"), (ELIMINAR, "Eliminar")]
+    ACCIONES = [
+        (OCULTAR, "Ocultar"),
+        (RESTAURAR, "Restaurar"),
+        (SUSPENDER, "Suspender"),
+        (REACTIVAR, "Reactivar"),
+        (ELIMINAR, "Eliminar"),
+        (RETENER, "Retener automáticamente"),
+        (APROBAR, "Aprobar"),
+    ]
 
     fecha_hora = models.DateTimeField(auto_now_add=True)
-    administrador = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    administrador = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+", null=True, blank=True
+    )
     tipo_accion = models.CharField(max_length=20, choices=ACCIONES)
     evento = models.ForeignKey("eventos.Evento", on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     fecha = models.ForeignKey("eventos.Fecha", on_delete=models.PROTECT, null=True, blank=True, related_name="+")
@@ -68,6 +82,9 @@ class RegistroModeracion(models.Model):
     norma = models.PositiveSmallIntegerField(choices=Norma.choices, null=True, blank=True)
     explicacion = models.TextField(blank=True)
     reportes = models.ManyToManyField("moderacion.Reporte", blank=True, related_name="+")
+    analisis = models.ForeignKey(
+        "vision.AnalisisIA", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
     estado_anterior = models.CharField(max_length=50)
     estado_posterior = models.CharField(max_length=50)
 
@@ -75,6 +92,12 @@ class RegistroModeracion(models.Model):
 
     class Meta:
         ordering = ["-fecha_hora", "-pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(administrador__isnull=False) | Q(tipo_accion="retener"),
+                name="moderacion_actor_sistema_solo_retener",
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         # ADMIN-4 · criterio 4: los registros no se editan.
